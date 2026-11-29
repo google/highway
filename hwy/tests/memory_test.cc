@@ -93,6 +93,77 @@ HWY_NOINLINE void TestAllLoadStore() {
   ForAllTypesAndSpecial(ForPartialVectors<TestLoadStore>());
 }
 
+struct TestLoadStorePair {
+  template <class T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    using TU = MakeUnsigned<T>;
+    const size_t N = Lanes(d);
+    const size_t size = 12 * N + 8;
+    const ptrdiff_t base = static_cast<ptrdiff_t>(5 * N + 1);
+    auto source = AllocateAligned<T>(size);
+    auto actual = AllocateAligned<T>(size);
+    auto expected = AllocateAligned<T>(size);
+    auto loaded = AllocateAligned<T>(N);
+    auto expected_load = AllocateAligned<T>(N);
+    HWY_ASSERT(source && actual && expected && loaded && expected_load);
+
+    // Include all-one bits (NaNs for floats), signed zero, and varied payloads.
+    const TU patterns[] = {TU{0}, TU{1} << (sizeof(T) * 8 - 1),
+                           static_cast<TU>(~TU{0}), TU{0x12345678}};
+    for (size_t i = 0; i < size; ++i) {
+      const TU bits = i % 4 < 2 ? patterns[i % 4]
+                                : patterns[i % 4] ^ static_cast<TU>(i / 4);
+      CopySameSize(&bits, &source[i]);
+    }
+
+    const ptrdiff_t strides[] = {-9, -3, -2, -1, 0, 1, 2, 3, 9};
+    for (const ptrdiff_t stride : strides) {
+      for (size_t i = 0; i < N; ++i) {
+        const ptrdiff_t index = base + static_cast<ptrdiff_t>(i / 2) * stride +
+                                static_cast<ptrdiff_t>(i % 2);
+        CopySameSize(source.get() + index, &expected_load[i]);
+      }
+      StoreU(LoadnPair(d, source.get() + base, stride), d, loaded.get());
+      HWY_ASSERT_ARRAY_EQ(reinterpret_cast<const uint8_t*>(expected_load.get()),
+                          reinterpret_cast<const uint8_t*>(loaded.get()),
+                          N * sizeof(T));
+
+      // Compare the whole buffer, including unaddressed lanes and canaries.
+      for (size_t i = 0; i < size; ++i) {
+        const TU sentinel = static_cast<TU>(0x5A5A5A5A);
+        CopySameSize(&sentinel, &actual[i]);
+        CopySameSize(&sentinel, &expected[i]);
+      }
+      for (size_t i = 0; i < N; ++i) {
+        const ptrdiff_t index = base + static_cast<ptrdiff_t>(i / 2) * stride +
+                                static_cast<ptrdiff_t>(i % 2);
+        CopySameSize(&source[i + 1], expected.get() + index);
+      }
+      StorePair(LoadU(d, source.get() + 1), d, actual.get() + base, stride);
+      HWY_ASSERT_ARRAY_EQ(reinterpret_cast<const uint8_t*>(expected.get()),
+                          reinterpret_cast<const uint8_t*>(actual.get()),
+                          size * sizeof(T));
+    }
+
+    if (N == 1) {
+      // ASan can detect an unwanted second access to this one-element object.
+      T single[1];
+      CopySameSize(&source[0], &single[0]);
+      const ptrdiff_t unused_stride = LimitsMax<ptrdiff_t>();
+      const VFromD<D> v = LoadnPair(d, single, unused_stride);
+      StorePair(v, d, single, unused_stride);
+      StoreU(v, d, loaded.get());
+      HWY_ASSERT_ARRAY_EQ(reinterpret_cast<const uint8_t*>(single),
+                          reinterpret_cast<const uint8_t*>(loaded.get()),
+                          sizeof(T));
+    }
+  }
+};
+
+HWY_NOINLINE void TestAllLoadStorePair() {
+  ForUIF3264(ForPartialVectors<TestLoadStorePair>());
+}
+
 struct TestSafeCopyN {
   template <class T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
@@ -650,6 +721,7 @@ namespace hwy {
 namespace {
 HWY_BEFORE_TEST(HwyMemoryTest);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllLoadStore);
+HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllLoadStorePair);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllSafeCopyN);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllLoadDup128);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllStream);

@@ -1983,6 +1983,30 @@ aligned memory at indices which are not a multiple of the vector length):
     Truncates elements of `v` to type `T` and stores on `p`. It is similar to
     performing `TruncateTo` followed by `StoreU`.
 
+#### Strided pairs
+
+For these operations, `D` has `{u,i,f}{32,64}` lanes and `stride` has type
+`ptrdiff_t`. The stride is measured in elements between the starts of consecutive
+two-element pairs, and may be positive, negative, or zero. All addressed elements
+must be accessible, and the pointer offsets must be representable. Pointers need
+only be element-aligned.
+
+*   <code>Vec&lt;D&gt; **LoadnPair**(D d, const T* p, ptrdiff_t stride)</code>:
+    returns `v[i] = p[(i / 2) * stride + (i % 2)]` for `0 <= i < Lanes(d)`.
+    For example, four lanes and stride 3 load `{p[0], p[1], p[3], p[4]}`.
+    With a single lane, including `HWY_SCALAR`, only `p[0]` is read.
+
+*   <code>void **StorePair**(Vec&lt;D&gt; v, D d, T* p, ptrdiff_t stride)</code>:
+    stores `v[i]` to `p[(i / 2) * stride + (i % 2)]` for
+    `0 <= i < Lanes(d)`, with the effect of writing in increasing lane order.
+    When pairs overlap, the last logical write to an element wins. For zero
+    stride, the last pair overwrites the first pair. With a single lane, only
+    `p[0]` is written. Like `StoreU`, these stores are not atomic.
+
+Both operations preserve lane bits, including floating-point NaN payloads. They
+access only the active lanes of partial and scalable descriptors. Unlike
+`LoadInterleaved2`, the pairs are kept together in a single vector.
+
 #### Interleaved
 
 *   <code>void **LoadInterleaved2**(D, const T* p, Vec&lt;D&gt;&amp; v0,
