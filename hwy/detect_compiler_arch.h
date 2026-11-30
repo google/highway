@@ -448,7 +448,8 @@
 #elif HWY_ARCH_PPC || HWY_ARCH_S390X || HWY_ARCH_ARM_V7 || HWY_ARCH_ARM_OLD
 #define HWY_ARCH_MAX_BYTES 16
 #else
-#error "Missing case for HWY_ARCH_*"
+// Unknown platform, assume HWY_EMU128.
+#define HWY_ARCH_MAX_BYTES 16
 #endif
 
 //------------------------------------------------------------------------------
