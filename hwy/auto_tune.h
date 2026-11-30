@@ -21,23 +21,12 @@
 #include <stdint.h>
 #include <string.h>  // memmove
 
+#include <algorithm>  // std::sort
 #include <cmath>
 #include <vector>
 
 #include "hwy/aligned_allocator.h"  // Span
 #include "hwy/base.h"               // HWY_MIN
-
-// configuration to allow auto_tune to use std::sort instead of VQSort
-// (also enabled in header only mode).
-#if defined(HWY_HEADER_ONLY)
-#define HWY_AUTOTUNE_STDSORT
-#endif
-
-#ifdef HWY_AUTOTUNE_STDSORT
-#include <algorithm>  // std::sort
-#else
-#include "hwy/contrib/sort/vqsort.h"  // VQSort
-#endif
 
 // Infrastructure for auto-tuning (choosing optimal parameters at runtime).
 
@@ -116,19 +105,9 @@ class CostDistribution {
  private:
   static double Median(double* to_sort, size_t n) {
     HWY_DASSERT(n >= 2);
-
-#ifdef HWY_AUTOTUNE_STDSORT
+    // `n` is at most `kMaxValues` (14), so `std::sort` avoids pulling VQSort
+    // into every binary that uses `AutoTune` / `ThreadPool`.
     std::sort(to_sort, to_sort + n);
-#else
-// F64 is supported everywhere except Armv7.
-#if !HWY_ARCH_ARM_V7
-    VQSort(to_sort, n, SortAscending());
-#else
-    // Values are known to be finite and non-negative, hence sorting as U64 is
-    // equivalent.
-    VQSort(reinterpret_cast<uint64_t*>(to_sort), n, SortAscending());
-#endif
-#endif
 
     if (n & 1) return to_sort[n / 2];
     // Even length: average of two middle elements.
