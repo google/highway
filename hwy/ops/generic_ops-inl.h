@@ -190,6 +190,35 @@ HWY_API Vec<D> Inf(D d) {
   return Set(d, ScalarInf<TFromD<D>>());
 }
 
+// ------------------------------ Opaque
+
+// Returns `v`, but the compiler no longer knows its value nor how it was
+// computed: it must keep (or spill) the register rather than recompute it,
+// e.g. by re-reading the memory it was loaded from, which another thread or
+// process may modify concurrently (as with untrusted inputs in shared memory
+// mappings). Also prevents constant-folding `v` into later computations.
+// These guarantees only hold #if HWY_HAVE_OPAQUE, in which case this is free;
+// otherwise, it is only a compiler fence (HWY_FENCE), which may be empty.
+template <class V>
+HWY_API V Opaque(V v) {
+#if HWY_HAVE_OPAQUE
+#if HWY_TARGET_IS_SVE
+  __asm__ __volatile__("" : "+w"(v));  // Sizeless vector type.
+#elif HWY_TARGET == HWY_RVV
+  __asm__ __volatile__("" : "+vr"(v));  // Sizeless vector type.
+#elif HWY_TARGET_IS_NEON
+  __asm__ __volatile__("" : "+w"(v.raw));
+#elif HWY_TARGET_IS_PPC
+  __asm__ __volatile__("" : "+wa"(v.raw));  // Any VSX register.
+#else  // x86
+  __asm__ __volatile__("" : "+v"(v.raw));  // Any XMM/YMM/ZMM register.
+#endif
+#else
+  HWY_FENCE;
+#endif
+  return v;
+}
+
 // ------------------------------ MaskedSetOr/MaskedSet
 
 template <class V, typename T = TFromV<V>, typename D = DFromV<V>,

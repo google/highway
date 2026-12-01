@@ -48,6 +48,7 @@ namespace {
 void TestOfficialVectors() {}
 void TestGolden() {}
 void TestUpdate() {}
+void TestUpdateAndCopy() {}
 void TestDistinct() {}
 
 #else
@@ -439,6 +440,127 @@ void TestUpdate() {
   CheckUpdate<2, LeMacFingerprint>();
 }
 
+// LeMacUpdateAndCopy with absorption vectors `D` must copy exactly `size` bytes
+// and match LeMacHash, for any sizes of the pieces, including after
+// LeMacUpdate, and when followed by LeMacUpdate and a nonempty LeMacFinalize
+// suffix. With LeMacDefaultD, uses the overloads without a tag.
+template <size_t kStripes, class Variant, class D>
+void CheckUpdateAndCopyWith(const LeMacKey<kStripes, Variant>& key,
+                            const uint8_t* nonce,
+                            const std::vector<uint8_t>& in) {
+  using State = LeMacState<kStripes>;
+  constexpr size_t kMin = State::kMinUpdateBytes;
+  constexpr size_t kPassBytes = LeMac::kPassBytes;
+  constexpr size_t kGuard = 64;
+  constexpr uint8_t kGuardByte = 0xA5;
+  // Bytes after the copied ones: passed to LeMacUpdate, then to LeMacFinalize.
+  constexpr size_t kSuffixUpdate = 100;
+  constexpr size_t kSuffixFinalize = 33;
+  constexpr bool kDefaultD = IsSame<D, LeMacDefaultD<kStripes> >();
+  const D d;
+  const auto update = [&](State& state, const uint8_t* bytes, size_t size) {
+    if constexpr (kDefaultD) {
+      LeMacUpdate(state, bytes, size);
+    } else {
+      LeMacUpdate(d, state, bytes, size);
+    }
+  };
+  const auto update_and_copy = [&](State& state, const uint8_t* bytes,
+                                   size_t size, uint8_t* to) {
+    if constexpr (kDefaultD) {
+      LeMacUpdateAndCopy(state, bytes, size, to);
+    } else {
+      LeMacUpdateAndCopy(d, state, bytes, size, to);
+    }
+  };
+  std::vector<uint8_t> copy(in.size() + 2 * kGuard);
+  uint8_t expected[kHashBytes];
+  uint8_t expected_suffix[kHashBytes];
+  uint8_t actual[kHashBytes];
+  for (size_t size : {size_t{0}, size_t{1}, kMin - 1, kMin, kMin + 1,
+                      3 * kMin + 17, kPassBytes - kMin, kPassBytes,
+                      kPassBytes + kMin, 2 * kPassBytes + 300, in.size()}) {
+    HWY_ASSERT(size <= in.size());
+    const bool has_suffix = size + kSuffixUpdate + kSuffixFinalize <= in.size();
+    LeMacHash(key, nonce, in.data(), size, expected);
+    if (has_suffix) {
+      LeMacHash(key, nonce, in.data(), size + kSuffixUpdate + kSuffixFinalize,
+                expected_suffix);
+    }
+    // Bytes of the first piece, or passed to LeMacUpdate.
+    for (size_t first : {size_t{0}, size_t{1}, size_t{63}, kMin - 1, kMin,
+                         kMin + 7, kPassBytes - 1, kPassBytes + kMin}) {
+      if (first > size) continue;
+      // Bytes of the later pieces.
+      for (size_t piece : {size_t{1}, size_t{37}, kMin, kMin + 3, kPassBytes,
+                           3 * kPassBytes}) {
+        // Limits the number of calls for small pieces.
+        if ((size - first) / piece > 300) continue;
+        for (int update_first = 0; update_first < 2; ++update_first) {
+          std::fill(copy.begin(), copy.end(), kGuardByte);
+          uint8_t* to = copy.data() + kGuard;
+          State state;
+          state.Reset(key);
+          if (update_first) {
+            update(state, in.data(), first);
+            CopyBytes(in.data(), to, first);
+          } else {
+            update_and_copy(state, in.data(), first, to);
+          }
+          for (size_t pos = first; pos < size; pos += piece) {
+            const size_t num = HWY_MIN(piece, size - pos);
+            update_and_copy(state, in.data() + pos, num, to + pos);
+          }
+          LeMacFinalize(d, key, state, in.data() + size, 0, nonce, actual);
+          HWY_ASSERT_ARRAY_EQ(expected, actual, kHashBytes);
+          if (size != 0) HWY_ASSERT_ARRAY_EQ(in.data(), to, size);
+          for (size_t i = 0; i < kGuard; ++i) {
+            HWY_ASSERT_EQ(kGuardByte, copy[i]);
+            HWY_ASSERT_EQ(kGuardByte, to[size + i]);
+          }
+          if (has_suffix) {
+            // LeMacFinalize did not modify `state`.
+            update(state, in.data() + size, kSuffixUpdate);
+            LeMacFinalize(d, key, state, in.data() + size + kSuffixUpdate,
+                          kSuffixFinalize, nonce, actual);
+            HWY_ASSERT_ARRAY_EQ(expected_suffix, actual, kHashBytes);
+          }
+        }
+      }
+    }
+  }
+}
+
+template <size_t kStripes, class Variant>
+void CheckUpdateAndCopy() {
+  uint8_t key[LeMac::kKeyBytes];
+  uint8_t nonce[LeMac::kNonceBytes];
+  FillRandom(key, LeMac::kKeyBytes, 321);
+  FillRandom(nonce, LeMac::kNonceBytes, 654);
+  const auto lemac_key = LeMacMakeKey<kStripes, Variant>(key);
+  std::vector<uint8_t> in(4 * LeMac::kPassBytes + 333);
+  FillRandom(in.data(), in.size(), 987);
+  using DDefault = LeMacDefaultD<kStripes>;
+  using DOne = CappedTag<uint8_t, 16>;
+  using DAll = CappedTag<uint8_t, 16 * kStripes>;
+  CheckUpdateAndCopyWith<kStripes, Variant, DDefault>(lemac_key, nonce, in);
+  // Also vectors that hold one or all stripes, as in CheckGolden, unless the
+  // default already is one of them.
+  if constexpr (!IsSame<DOne, DDefault>()) {
+    CheckUpdateAndCopyWith<kStripes, Variant, DOne>(lemac_key, nonce, in);
+  }
+  if constexpr (!IsSame<DAll, DDefault>() && !IsSame<DAll, DOne>()) {
+    CheckUpdateAndCopyWith<kStripes, Variant, DAll>(lemac_key, nonce, in);
+  }
+}
+
+void TestUpdateAndCopy() {
+  CheckUpdateAndCopy<1, LeMacOriginal>();
+  CheckUpdateAndCopy<2, LeMacOriginal>();
+  CheckUpdateAndCopy<1, LeMacFingerprint>();
+  CheckUpdateAndCopy<2, LeMacFingerprint>();
+}
+
 void AssertDistinct(std::vector<HashBytes>& hashes) {
   std::sort(hashes.begin(), hashes.end());
   HWY_ASSERT(std::adjacent_find(hashes.begin(), hashes.end()) == hashes.end());
@@ -526,6 +648,7 @@ HWY_BEFORE_TEST(LeMacTest);
 HWY_EXPORT_AND_TEST_P(LeMacTest, TestOfficialVectors);
 HWY_EXPORT_AND_TEST_P(LeMacTest, TestGolden);
 HWY_EXPORT_AND_TEST_P(LeMacTest, TestUpdate);
+HWY_EXPORT_AND_TEST_P(LeMacTest, TestUpdateAndCopy);
 HWY_EXPORT_AND_TEST_P(LeMacTest, TestDistinct);
 HWY_AFTER_TEST();
 }  // namespace hwy

@@ -142,6 +142,26 @@ HWY_NOINLINE void TestAllSafeCopyN() {
   ForAllTypes(ForPartialVectors<TestSafeCopyN>());
 }
 
+// Opaque returns its input unchanged, also for loaded vectors.
+struct TestOpaque {
+  template <class T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    const size_t N = Lanes(d);
+    auto lanes = AllocateAligned<T>(N);
+    HWY_ASSERT(lanes);
+    for (size_t i = 0; i < N; ++i) {
+      lanes[i] = ConvertScalarTo<T>(static_cast<int>((i + 1) & 63));
+    }
+    const Vec<D> v = LoadU(d, lanes.get());
+    HWY_ASSERT_VEC_EQ(d, lanes.get(), Opaque(v));
+    HWY_ASSERT_VEC_EQ(d, lanes.get(), Opaque(Opaque(v)));
+  }
+};
+
+HWY_NOINLINE void TestAllOpaque() {
+  ForAllTypesAndSpecial(ForPartialVectors<TestOpaque>());
+}
+
 struct TestLoadDup128 {
   template <class T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
@@ -650,6 +670,7 @@ namespace hwy {
 namespace {
 HWY_BEFORE_TEST(HwyMemoryTest);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllLoadStore);
+HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllOpaque);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllSafeCopyN);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllLoadDup128);
 HWY_EXPORT_AND_TEST_P(HwyMemoryTest, TestAllStream);
