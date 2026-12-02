@@ -2000,7 +2000,13 @@ void DoEraseIteratorTest() {
     }
   };
 
-  const size_t n = HWY_BTREE_SWEEP_ALL ? size_t{100000} : AdjustedReps(4000);
+  // Ensure at least two leaves even under AdjustedReps's 1/32 RVV scaling:
+  // a single 8-bit delta leaf holds at most 256 unique keys (range <= 255),
+  // and a 16-bit delta leaf holds at most 246 keys, so n >= 600 (max_val 750,
+  // ~413 unique keys) guarantees a multi-leaf tree for both dense and sparse.
+  const size_t n = HWY_BTREE_SWEEP_ALL
+                       ? size_t{100000}
+                       : HWY_MAX(AdjustedReps(4000), size_t{600});
   const uint64_t sparse_max =
       (sizeof(key_type) == 4) ? std::min<uint64_t>(n * 100000ULL, 2000000000ULL)
                               : n * 100000ULL;
