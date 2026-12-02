@@ -161,9 +161,9 @@ class BTreeSet {
   // Bidirectional Iterators
   // ---------------------------------------------------------------------------
   struct SetConstRef {
-    KeyT val;
+    const KeyT val;
     KeyT operator*() const { return val; }
-    const KeyT* operator->() const { return &val; }
+    const KeyT* operator->() const HWY_LIFETIME_BOUND { return &val; }
   };
 
   class const_iterator {

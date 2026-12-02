@@ -1852,13 +1852,13 @@ class BTree {
   // operator-> return lightweight proxy objects without heap allocation.
 
   struct SetConstRef {
-    KeyT val;
+    const KeyT val;
     KeyT operator*() const { return val; }
-    const KeyT* operator->() const { return &val; }
+    const KeyT* operator->() const HWY_LIFETIME_BOUND { return &val; }
   };
 
   struct MapConstRef {
-    KeyT first;
+    const KeyT first;
     const mapped_type& second;
     // Lets `value_type kv = *it;` and range constructors such as
     // std::vector<value_type>(m.begin(), m.end()) compile.
@@ -1867,11 +1867,11 @@ class BTree {
 
   struct MapConstArrowProxy {
     MapConstRef ref;
-    const MapConstRef* operator->() const { return &ref; }
+    const MapConstRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
   struct MapMutRef {
-    KeyT first;
+    const KeyT first;
     mapped_type& second;
     operator std::pair<KeyT, mapped_type>() const { return {first, second}; }
     // iterator::reference -> const_iterator::reference, as for std containers.
@@ -1880,7 +1880,7 @@ class BTree {
 
   struct MapMutArrowProxy {
     MapMutRef ref;
-    MapMutRef* operator->() { return &ref; }
+    const MapMutRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
   class const_iterator {

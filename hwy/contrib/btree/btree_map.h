@@ -195,7 +195,7 @@ class BTreeMap {
   // Bidirectional Iterators & Value Proxies
   // ---------------------------------------------------------------------------
   struct MapConstRef {
-    KeyT first;
+    const KeyT first;
     const mapped_type& second;
     // Lets `value_type kv = *it;` and range constructors such as
     // std::vector<value_type>(m.begin(), m.end()) compile.
@@ -204,11 +204,11 @@ class BTreeMap {
 
   struct MapConstArrowProxy {
     MapConstRef ref;
-    const MapConstRef* operator->() const { return &ref; }
+    const MapConstRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
   struct MapMutRef {
-    KeyT first;
+    const KeyT first;
     mapped_type& second;
     operator std::pair<KeyT, mapped_type>() const { return {first, second}; }
     // iterator::reference -> const_iterator::reference, as for std containers.
@@ -217,7 +217,7 @@ class BTreeMap {
 
   struct MapMutArrowProxy {
     MapMutRef ref;
-    MapMutRef* operator->() { return &ref; }
+    const MapMutRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
   class const_iterator {

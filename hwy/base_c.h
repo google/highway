@@ -213,6 +213,19 @@
 #define HWY_NODISCARD_CLASS
 #endif
 
+// Indicates that a returned pointer/reference (or constructed object) refers to
+// a resource owned by the annotated parameter or implicit `*this` object, so
+// the compiler can diagnose dangling references/pointers at compile time.
+#if (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(clang::lifetimebound)
+#define HWY_LIFETIME_BOUND [[clang::lifetimebound]]
+#elif (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(msvc::lifetimebound)
+#define HWY_LIFETIME_BOUND [[msvc::lifetimebound]]
+#elif HWY_HAS_ATTRIBUTE(lifetimebound)
+#define HWY_LIFETIME_BOUND __attribute__((lifetimebound))
+#else
+#define HWY_LIFETIME_BOUND
+#endif
+
 // Note: it is safe to remove `static` for users who want to use modules, but
 // that might be a breaking change for some users, hence we do not by default.
 #define HWY_API static HWY_INLINE HWY_FLATTEN
