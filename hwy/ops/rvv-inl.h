@@ -3623,16 +3623,17 @@ HWY_API VFromD<DBF16> DemoteTo(DBF16 d, VFromD<Rebind<float, DBF16>> v) {
   const DFromV<decltype(v)> df;
   const RebindToUnsigned<decltype(df)> du32;
   const RebindToUnsigned<decltype(d)> du16;
-  // Consider an f32 mantissa with the upper 7 bits set, followed by a 1-bit
-  // and at least one other bit set. This will round to 0 and increment the
-  // exponent. If the exponent was already 0xFF (NaN), then the result is -inf;
-  // there no wraparound because nclipu saturates. Note that in this case, the
-  // input cannot have been inf because its mantissa bits are zero. To avoid
-  // converting NaN to inf, we canonicalize the NaN to prevent the rounding.
-  const decltype(v) canonicalized =
-      IfThenElse(Eq(v, v), v, BitCast(df, Set(du32, 0x7F800000)));
-  return BitCast(
-      d, detail::DemoteTo16NearestEven(du16, BitCast(du32, canonicalized)));
+  // Without canonicalization, an f32 sNaN with zero upper 7 mantissa bits
+  // (e.g. 0x7F800001) narrows to +/-inf (0x7F80/0xFF80), and a positive NaN
+  // whose upper 7 mantissa bits are all 1 and rounds up (e.g. 0x7FFF8001)
+  // carries into the sign bit (0x8000, -0.0). Classify NaN from unsigned bits
+  // (avoiding FP comparisons that could set fflags.NV on signaling NaNs or
+  // inactive lanes) and canonicalize to quiet NaN (0x7FC00000 -> 0x7FC0).
+  const auto bits = BitCast(du32, v);
+  const auto is_nan =
+      Gt(And(bits, Set(du32, 0x7FFFFFFFu)), Set(du32, 0x7F800000u));
+  const auto canonicalized = IfThenElse(is_nan, Set(du32, 0x7FC00000u), bits);
+  return BitCast(d, detail::DemoteTo16NearestEven(du16, canonicalized));
 }
 
 #ifdef HWY_NATIVE_DEMOTE_F64_TO_F16
@@ -6959,13 +6960,14 @@ HWY_INLINE V MulOdd(const V a, const V b) {
 template <class D, HWY_IF_BF16_D(D)>
 HWY_API VFromD<D> ReorderDemote2To(D dbf16, VFromD<RepartitionToWide<D>> a,
                                    VFromD<RepartitionToWide<D>> b) {
+  const Half<decltype(dbf16)> dbf16_half;
   const RebindToUnsigned<decltype(dbf16)> du16;
   const Half<decltype(du16)> du16_half;
   const RebindToUnsigned<DFromV<decltype(a)>> du32;
-  const VFromD<decltype(du32)> a_in_even = PromoteTo(
-      du32, detail::DemoteTo16NearestEven(du16_half, BitCast(du32, a)));
-  const VFromD<decltype(du32)> b_in_even = PromoteTo(
-      du32, detail::DemoteTo16NearestEven(du16_half, BitCast(du32, b)));
+  const VFromD<decltype(du32)> a_in_even =
+      PromoteTo(du32, BitCast(du16_half, DemoteTo(dbf16_half, a)));
+  const VFromD<decltype(du32)> b_in_even =
+      PromoteTo(du32, BitCast(du16_half, DemoteTo(dbf16_half, b)));
   // Equivalent to InterleaveEven, but because the upper 16 bits are zero, we
   // can OR instead of OddEven.
   const VFromD<decltype(du16)> a_in_odd =

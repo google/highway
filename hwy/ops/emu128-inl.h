@@ -2004,11 +2004,15 @@ HWY_API VFromD<DTo> DemoteTo(DTo /* tag */, Vec128<TFrom, N> from) {
 
 template <class DBF16, HWY_IF_BF16_D(DBF16), class VF32>
 HWY_API VFromD<DBF16> ReorderDemote2To(DBF16 dbf16, VF32 a, VF32 b) {
-  const Repartition<uint32_t, decltype(dbf16)> du32;
-  const VFromD<decltype(du32)> b_in_lower = ShiftRight<16>(BitCast(du32, b));
-  // Avoid OddEven - we want the upper half of `a` even on big-endian systems.
-  const VFromD<decltype(du32)> a_mask = Set(du32, 0xFFFF0000);
-  return BitCast(dbf16, IfVecThenElse(a_mask, BitCast(du32, a), b_in_lower));
+  const size_t NW = Lanes(dbf16) / 2;
+  VFromD<DBF16> ret;
+  for (size_t i = 0; i < NW; ++i) {
+    ret.raw[i] = BF16FromF32(a.raw[i]);
+  }
+  for (size_t i = 0; i < NW; ++i) {
+    ret.raw[NW + i] = BF16FromF32(b.raw[i]);
+  }
+  return ret;
 }
 
 template <class DN, HWY_IF_NOT_FLOAT_NOR_SPECIAL(TFromD<DN>), class V,
