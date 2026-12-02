@@ -24,6 +24,7 @@
 #include <initializer_list>
 #include <random>
 #include <set>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -32,6 +33,28 @@
 #include "hwy/per_target.h"
 #include "hwy/tests/hwy_gtest.h"
 #include "hwy/tests/test_util-inl.h"  // HWY_ASSERT_EQ
+
+#if HWY_CXX_LANG >= 201703L
+#if defined(__has_include)
+#if __has_include(<string_view>)
+#include <string_view>
+#if defined(__cpp_lib_string_view)
+#define HWY_ALIGNED_ALLOCATOR_TEST_HAVE_STRING_VIEW 1
+#endif
+#endif
+#endif
+#endif
+
+#if HWY_CXX_LANG >= 202002L
+#if defined(__has_include)
+#if __has_include(<span>)
+#include <span>  // NOLINT(build/c++20)
+#if defined(__cpp_lib_span)
+#define HWY_ALIGNED_ALLOCATOR_TEST_HAVE_SPAN 1
+#endif
+#endif
+#endif
+#endif
 
 namespace {
 
@@ -698,6 +721,302 @@ TEST(AlignedAllocatorTest, TestSpanByteViews) {
   HWY_ASSERT_EQ(writable_byte_view.size(), 8);
   writable_byte_view[0] = 0x55;
   HWY_ASSERT_EQ(reinterpret_cast<uint8_t*>(values)[0], 0x55);
+}
+
+struct TestConstView {
+  const uint32_t* ptr;
+  size_t len;
+  const uint32_t* data() const { return ptr; }
+  size_t size() const { return len; }
+};
+
+struct TestMutView {
+  uint32_t* ptr;
+  size_t len;
+  uint32_t* data() const { return ptr; }
+  size_t size() const { return len; }
+};
+
+struct TestOptInView {
+  using absl_internal_is_view = std::true_type;
+  uint32_t* ptr;
+  size_t len;
+  uint32_t* data() const { return ptr; }
+  size_t size() const { return len; }
+};
+
+// Trivially-copyable inline-buffer PODs whose data() has identical const and
+// non-const return types: must remain rejected as rvalues.
+struct TestInlineBuf {
+  uint8_t buf[16];
+  const uint8_t* data() const { return buf; }
+  size_t size() const { return sizeof(buf); }
+};
+
+struct TestMutInlineBuf {
+  mutable uint8_t buf[16];
+  uint8_t* data() const { return buf; }
+  size_t size() const { return sizeof(buf); }
+};
+
+struct TestOptOutOwner {
+  using absl_internal_is_view = std::false_type;
+  uint8_t buf[16];
+  const uint8_t* data() const { return buf; }
+  size_t size() const { return sizeof(buf); }
+};
+
+struct TestVoidIsView {
+  using absl_internal_is_view = void;
+  uint8_t buf[16];
+  const uint8_t* data() const { return buf; }
+  size_t size() const { return sizeof(buf); }
+};
+
+struct TestVoidIsViewOwner {
+  using absl_internal_is_view = void;
+  uint8_t buf[16];
+  uint8_t* data() { return buf; }
+  const uint8_t* data() const { return buf; }
+  size_t size() const { return sizeof(buf); }
+};
+
+struct TestConstPropOptInView {
+  using absl_internal_is_view = std::true_type;
+  uint32_t* ptr;
+  size_t len;
+  uint32_t* data() { return ptr; }
+  const uint32_t* data() const { return ptr; }
+  size_t size() const { return len; }
+};
+
+struct TestMutOnlyOptInView {
+  using absl_internal_is_view = std::true_type;
+  uint32_t* ptr;
+  size_t len;
+  uint32_t* data() { return ptr; }
+  size_t size() const { return len; }
+};
+
+template <typename T, typename = void>
+struct CanCallByteSpan : std::false_type {};
+template <typename T>
+struct CanCallByteSpan<T, detail::VoidT<decltype(ByteSpan(DeclVal<T>()))>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct CanCallWritableByteSpan : std::false_type {};
+template <typename T>
+struct CanCallWritableByteSpan<
+    T, detail::VoidT<decltype(WritableByteSpan(DeclVal<T>()))>>
+    : std::true_type {};
+
+// Returning a Span/ByteSpan/WritableByteSpan from a by-value view parameter
+// must not trigger dangling/return-stack-address warnings.
+Span<const uint32_t> SpanFromConstView(TestConstView v) {
+  return Span<const uint32_t>(v);
+}
+Span<const uint8_t> ByteSpanFromConstView(TestConstView v) {
+  return ByteSpan(v);
+}
+Span<uint32_t> SpanFromMutView(TestMutView v) { return Span<uint32_t>(v); }
+Span<uint8_t> WritableByteSpanFromMutView(TestMutView v) {
+  return WritableByteSpan(v);
+}
+Span<uint32_t> SpanFromConstPropOptInView(TestConstPropOptInView v) {
+  return Span<uint32_t>(v);
+}
+Span<uint8_t> WritableByteSpanFromConstPropOptInView(
+    TestConstPropOptInView v) {
+  return WritableByteSpan(v);
+}
+Span<uint32_t> SpanFromMutOnlyOptInView(TestMutOnlyOptInView v) {
+  return Span<uint32_t>(v);
+}
+Span<uint8_t> WritableByteSpanFromMutOnlyOptInView(TestMutOnlyOptInView v) {
+  return WritableByteSpan(v);
+}
+#if defined(HWY_ALIGNED_ALLOCATOR_TEST_HAVE_STRING_VIEW)
+Span<const char> SpanFromStringView(std::string_view sv) {
+  return Span<const char>(sv);
+}
+Span<const uint8_t> ByteSpanFromStringView(std::string_view sv) {
+  return ByteSpan(sv);
+}
+#endif
+#if defined(HWY_ALIGNED_ALLOCATOR_TEST_HAVE_SPAN)
+Span<uint32_t> SpanFromStdSpan(std::span<uint32_t> sp) {
+  return Span<uint32_t>(sp);
+}
+Span<uint8_t> WritableByteSpanFromStdSpan(std::span<uint32_t> sp) {
+  return WritableByteSpan(sp);
+}
+#endif
+
+TEST(AlignedAllocatorTest, TestSpanExternalViews) {
+  static_assert(Span<int>::absl_internal_is_view::value, "");
+  static_assert(detail::HasAbslIsViewT<Span<int>>::value, "");
+  static_assert(!detail::IsView<std::vector<int>>(), "");
+  static_assert(!detail::IsView<std::string>(), "");
+  static_assert(!detail::IsView<std::array<int, 4>>(), "");
+  static_assert(!detail::IsView<std::array<const int, 4>>(), "");
+  static_assert(!detail::IsView<std::initializer_list<int>>(), "");
+  static_assert(!detail::IsView<AlignedPtr<int>>(), "");
+  static_assert(!detail::IsView<AlignedNDArray<int, 2>>(), "");
+  static_assert(!detail::IsView<TestOptOutOwner>(), "");
+  static_assert(!detail::IsKnownView<TestOptOutOwner>(), "");
+  static_assert(detail::IsView<TestConstView>(), "");
+  static_assert(!detail::IsKnownView<TestConstView>(), "");
+  static_assert(detail::IsView<TestMutView>(), "");
+  static_assert(!detail::IsKnownView<TestMutView>(), "");
+  static_assert(detail::IsView<TestOptInView>(), "");
+  static_assert(detail::IsKnownView<TestOptInView>(), "");
+  static_assert(!detail::HasAbslIsViewT<TestVoidIsView>::present, "");
+  static_assert(!detail::IsKnownView<TestVoidIsView>(), "");
+  static_assert(!detail::HasAbslIsViewT<TestVoidIsViewOwner>::present, "");
+  static_assert(!detail::IsView<TestVoidIsViewOwner>(), "");
+  static_assert(!detail::IsKnownView<TestVoidIsViewOwner>(), "");
+  static_assert(detail::IsView<TestConstPropOptInView>(), "");
+  static_assert(detail::IsKnownView<TestConstPropOptInView>(), "");
+  static_assert(detail::IsView<TestMutOnlyOptInView>(), "");
+  static_assert(detail::IsKnownView<TestMutOnlyOptInView>(), "");
+
+  // Heuristic matches and opt-out owners must stay rejected as rvalues.
+  static_assert(
+      !std::is_constructible<Span<const uint8_t>, TestInlineBuf>::value, "");
+  static_assert(
+      !std::is_constructible<Span<uint8_t>, TestMutInlineBuf>::value, "");
+  static_assert(
+      !std::is_constructible<Span<const uint8_t>, TestOptOutOwner>::value, "");
+  static_assert(
+      !std::is_constructible<Span<const uint8_t>, TestVoidIsView>::value, "");
+  static_assert(
+      !std::is_constructible<Span<const uint8_t>, TestVoidIsViewOwner>::value,
+      "");
+  static_assert(
+      !std::is_constructible<Span<const uint32_t>, TestConstView>::value, "");
+  static_assert(!std::is_constructible<Span<uint32_t>, TestMutView>::value, "");
+  static_assert(!CanCallByteSpan<TestInlineBuf>::value, "");
+  static_assert(!CanCallByteSpan<TestOptOutOwner>::value, "");
+  static_assert(!CanCallByteSpan<TestVoidIsView>::value, "");
+  static_assert(!CanCallByteSpan<TestConstView>::value, "");
+  static_assert(!CanCallWritableByteSpan<TestMutInlineBuf>::value, "");
+  static_assert(!CanCallWritableByteSpan<TestMutView>::value, "");
+
+  // Explicitly opted-in views work as both lvalues and rvalues, including
+  // mutable lvalues whose data() is const-propagating or non-const-only.
+  static_assert(std::is_constructible<Span<uint32_t>, TestOptInView>::value,
+                "");
+  static_assert(CanCallByteSpan<TestOptInView>::value, "");
+  static_assert(CanCallWritableByteSpan<TestOptInView>::value, "");
+  static_assert(
+      std::is_constructible<Span<uint32_t>, TestConstPropOptInView&>::value,
+      "");
+  static_assert(std::is_constructible<Span<const uint32_t>,
+                                      TestConstPropOptInView&>::value,
+                "");
+  static_assert(std::is_constructible<Span<const uint32_t>,
+                                      const TestConstPropOptInView&>::value,
+                "");
+  static_assert(!std::is_constructible<Span<uint32_t>,
+                                       const TestConstPropOptInView&>::value,
+                "");
+  static_assert(CanCallWritableByteSpan<TestConstPropOptInView&>::value, "");
+  static_assert(!CanCallWritableByteSpan<const TestConstPropOptInView&>::value,
+                "");
+  static_assert(
+      std::is_constructible<Span<uint32_t>, TestMutOnlyOptInView&>::value, "");
+  static_assert(
+      std::is_constructible<Span<const uint32_t>, TestMutOnlyOptInView&>::value,
+      "");
+  static_assert(
+      !std::is_constructible<Span<const uint32_t>,
+                             const TestMutOnlyOptInView&>::value,
+      "");
+  static_assert(CanCallWritableByteSpan<TestMutOnlyOptInView&>::value, "");
+  static_assert(!CanCallWritableByteSpan<const TestMutOnlyOptInView&>::value,
+                "");
+
+  uint32_t values[] = {10, 20};
+  const Span<const uint32_t> cs = SpanFromConstView(TestConstView{values, 2});
+  HWY_ASSERT_EQ(cs.size(), 2);
+  HWY_ASSERT_EQ(cs[1], 20u);
+
+  const Span<const uint8_t> cb =
+      ByteSpanFromConstView(TestConstView{values, 2});
+  HWY_ASSERT_EQ(cb.size(), 2 * sizeof(uint32_t));
+
+  const Span<uint32_t> ms = SpanFromMutView(TestMutView{values, 2});
+  ms[0] = 30;
+  HWY_ASSERT_EQ(values[0], 30u);
+
+  const Span<uint8_t> mb = WritableByteSpanFromMutView(TestMutView{values, 2});
+  HWY_ASSERT_EQ(mb.size(), 2 * sizeof(uint32_t));
+  mb[0] = 0x77;
+  HWY_ASSERT_EQ(reinterpret_cast<uint8_t*>(values)[0], 0x77);
+
+  const Span<uint32_t> opt_in_rval(TestOptInView{values, 2});
+  HWY_ASSERT_EQ(opt_in_rval.size(), 2);
+  HWY_ASSERT_EQ(ByteSpan(TestOptInView{values, 2}).size(),
+                2 * sizeof(uint32_t));
+  HWY_ASSERT_EQ(WritableByteSpan(TestOptInView{values, 2}).size(),
+                2 * sizeof(uint32_t));
+
+  const Span<uint32_t> cp_span =
+      SpanFromConstPropOptInView(TestConstPropOptInView{values, 2});
+  HWY_ASSERT_EQ(cp_span.size(), 2);
+  cp_span[1] = 40;
+  HWY_ASSERT_EQ(values[1], 40u);
+  const Span<uint8_t> cp_wb =
+      WritableByteSpanFromConstPropOptInView(TestConstPropOptInView{values, 2});
+  HWY_ASSERT_EQ(cp_wb.size(), 2 * sizeof(uint32_t));
+  const TestConstPropOptInView cp_const{values, 2};
+  const Span<const uint32_t> cp_const_span(cp_const);
+  HWY_ASSERT_EQ(cp_const_span.size(), 2);
+  HWY_ASSERT_EQ(cp_const_span[1], 40u);
+
+  const Span<uint32_t> mo_span =
+      SpanFromMutOnlyOptInView(TestMutOnlyOptInView{values, 2});
+  HWY_ASSERT_EQ(mo_span.size(), 2);
+  mo_span[1] = 50;
+  HWY_ASSERT_EQ(values[1], 50u);
+  const Span<uint8_t> mo_wb =
+      WritableByteSpanFromMutOnlyOptInView(TestMutOnlyOptInView{values, 2});
+  HWY_ASSERT_EQ(mo_wb.size(), 2 * sizeof(uint32_t));
+
+#if defined(HWY_ALIGNED_ALLOCATOR_TEST_HAVE_STRING_VIEW)
+  static_assert(detail::IsView<std::string_view>(), "");
+  static_assert(detail::IsKnownView<std::string_view>(), "");
+  static_assert(
+      std::is_constructible<Span<const char>, std::string_view>::value, "");
+  static_assert(CanCallByteSpan<std::string_view>::value, "");
+  const char kText[] = "abc";
+  const Span<const char> sv_span = SpanFromStringView(std::string_view(kText));
+  HWY_ASSERT_EQ(sv_span.size(), 3);
+  HWY_ASSERT_EQ(sv_span[2], 'c');
+  const Span<const uint8_t> sv_bytes =
+      ByteSpanFromStringView(std::string_view(kText));
+  HWY_ASSERT_EQ(sv_bytes.size(), 3);
+  const Span<const char> sv_rval{std::string_view(kText)};
+  HWY_ASSERT_EQ(sv_rval.size(), 3);
+  HWY_ASSERT_EQ(ByteSpan(std::string_view(kText)).size(), 3);
+#endif
+
+#if defined(HWY_ALIGNED_ALLOCATOR_TEST_HAVE_SPAN)
+  static_assert(detail::IsView<std::span<uint32_t>>(), "");
+  static_assert(detail::IsKnownView<std::span<uint32_t>>(), "");
+  static_assert(detail::IsKnownView<std::span<uint32_t, 2>>(), "");
+  static_assert(
+      std::is_constructible<Span<uint32_t>, std::span<uint32_t>>::value, "");
+  static_assert(CanCallWritableByteSpan<std::span<uint32_t>>::value, "");
+  const Span<uint32_t> std_sp = SpanFromStdSpan(std::span<uint32_t>(values, 2));
+  HWY_ASSERT_EQ(std_sp.size(), 2);
+  const Span<uint8_t> std_wb =
+      WritableByteSpanFromStdSpan(std::span<uint32_t>(values, 2));
+  HWY_ASSERT_EQ(std_wb.size(), 2 * sizeof(uint32_t));
+  HWY_ASSERT_EQ(WritableByteSpan(std::span<uint32_t>(values, 2)).size(),
+                2 * sizeof(uint32_t));
+#endif
 }
 
 }  // namespace

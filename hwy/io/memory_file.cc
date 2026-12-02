@@ -62,7 +62,8 @@ Status MemoryFile::Read(uint64_t offset, Span<uint8_t> to) const {
   return Status(avail);
 }
 
-Span<const uint8_t> MemoryFile::MaybeSpan(uint64_t offset, size_t size) const {
+Span<const uint8_t> MemoryFile::MaybeSpan(
+    uint64_t offset, size_t size) const HWY_LIFETIME_BOUND {
   if (IsClosed() || !SumFits<int64_t>(offset, size)) {
     return Span<const uint8_t>();
   }
@@ -110,7 +111,8 @@ Status MemoryFile::Write(uint64_t offset, Span<const uint8_t> from) {
   return Status(from.size());
 }
 
-Span<uint8_t> MemoryFile::MaybeSpanForWrite(uint64_t offset, size_t size) {
+Span<uint8_t> MemoryFile::MaybeSpanForWrite(
+    uint64_t offset, size_t size) HWY_LIFETIME_BOUND {
   if (IsClosed() || read_only_ || !SumFits<int64_t>(offset, size) ||
       !SumWithin(offset, size, capacity_)) {
     return Span<uint8_t>();

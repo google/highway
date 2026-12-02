@@ -1883,7 +1883,7 @@ class BTree {
     const MapMutRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
-  class const_iterator {
+  class HWY_ATTR_VIEW const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -1892,8 +1892,8 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapConstArrowProxy, SetConstRef>;
 
     const_iterator() = default;
-    const_iterator(const Leaf* leaf, size_t slot,
-                   const Leaf* last_leaf = nullptr)
+    const_iterator(const Leaf* leaf HWY_LIFETIME_BOUND, size_t slot,
+                   const Leaf* last_leaf HWY_LIFETIME_BOUND = nullptr)
         : leaf_(leaf), slot_(slot), last_leaf_(last_leaf) {}
 
     auto operator*() const {
@@ -1971,7 +1971,7 @@ class BTree {
     const Leaf* last_leaf_ = nullptr;
   };
 
-  class iterator : public const_iterator {
+  class HWY_ATTR_VIEW iterator : public const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -1980,7 +1980,8 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapMutArrowProxy, SetConstRef>;
 
     iterator() = default;
-    iterator(Leaf* leaf, size_t slot, Leaf* last_leaf = nullptr)
+    iterator(Leaf* leaf HWY_LIFETIME_BOUND, size_t slot,
+             Leaf* last_leaf HWY_LIFETIME_BOUND = nullptr)
         : const_iterator(leaf, slot, last_leaf) {}
 
     auto operator*() const {
@@ -2032,7 +2033,7 @@ class BTree {
     Leaf* leaf() const { return const_cast<Leaf*>(this->leaf_); }
   };
 
-  class const_reverse_iterator {
+  class HWY_ATTR_VIEW const_reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -2041,7 +2042,8 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapConstArrowProxy, SetConstRef>;
 
     const_reverse_iterator() = default;
-    explicit const_reverse_iterator(const_iterator it) : current_(it) {}
+    explicit const_reverse_iterator(const_iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -2087,7 +2089,7 @@ class BTree {
     const_iterator current_;
   };
 
-  class reverse_iterator {
+  class HWY_ATTR_VIEW reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -2096,7 +2098,8 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapMutArrowProxy, SetConstRef>;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it) : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -2179,7 +2182,8 @@ class BTree {
 
   // Adapter constructor: operates directly on an external BTreeState (e.g.
   // from hwy::BTreeSet) without copying nodes or taking ownership.
-  explicit BTree(State* external_state) : state_(external_state) {}
+  explicit BTree(State* external_state HWY_LIFETIME_BOUND)
+      : state_(external_state) {}
 
   ~BTree() {
     // Only deallocate nodes if this instance owns the state. In adapter mode,

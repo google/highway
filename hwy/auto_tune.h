@@ -95,12 +95,14 @@ class CostDistribution {
 
   // Multiplex online state into values_ to allow higher `kMaxValues`.
   // Public for inspection in tests. Do not use directly.
-  double& M1() { return values_[0]; }  // Moments for variance.
-  double& M2() { return values_[1]; }
-  double& Mean() { return values_[2]; }  // Exponential smoothing.
-  double& Stddev() { return values_[3]; }
-  double& Lower() { return values_[4]; }
-  double& Upper() { return values_[5]; }
+  // Moments for variance.
+  double& M1() HWY_LIFETIME_BOUND { return values_[0]; }
+  double& M2() HWY_LIFETIME_BOUND { return values_[1]; }
+  // Exponential smoothing.
+  double& Mean() HWY_LIFETIME_BOUND { return values_[2]; }
+  double& Stddev() HWY_LIFETIME_BOUND { return values_[3]; }
+  double& Lower() HWY_LIFETIME_BOUND { return values_[4]; }
+  double& Upper() HWY_LIFETIME_BOUND { return values_[5]; }
 
  private:
   static double Median(double* to_sort, size_t n) {
@@ -399,7 +401,11 @@ class AutoTune {
   // Returns non-null best configuration if auto-tuning has already finished.
   // Otherwise, callers continue calling `NextConfig` and `NotifyCost`.
   // Points into `Candidates()`.
-  const Config* Best() const { return best_; }
+  const Config* Best() const HWY_LIFETIME_BOUND {
+    if (best_idx_ == ~size_t{0}) return nullptr;
+    HWY_DASSERT(best_idx_ < candidates_.size());
+    return &candidates_[best_idx_];
+  }
 
   // If false, caller must call `SetCandidates` before `NextConfig`.
   // NOTE: also called after Best() is non-null.
@@ -415,16 +421,16 @@ class AutoTune {
   }
 
   // Typically called after Best() is non-null to compare all candidates' costs.
-  Span<const Config> Candidates() const {
+  Span<const Config> Candidates() const HWY_LIFETIME_BOUND {
     HWY_DASSERT(HasCandidates());
     return Span<const Config>(candidates_.data(), candidates_.size());
   }
-  Span<CostDistribution> Costs() {
+  Span<CostDistribution> Costs() HWY_LIFETIME_BOUND {
     return Span<CostDistribution>(costs_.data(), costs_.size());
   }
 
   // Returns the current `Config` to measure.
-  const Config& NextConfig() const {
+  const Config& NextConfig() const HWY_LIFETIME_BOUND {
     HWY_DASSERT(HasCandidates());
     return candidates_[config_idx_];
   }
@@ -473,7 +479,7 @@ class AutoTune {
 
         // After sufficient rounds, declare the winner.
         if (HWY_UNLIKELY(rounds_complete_ == 3 * kMinSamples / 2 + 1)) {
-          best_ = &candidates_[idx_min];
+          best_idx_ = idx_min;
           HWY_DASSERT(Best());
         }
       }
@@ -485,7 +491,7 @@ class AutoTune {
   bool ShouldPrint() { return rounds_complete_ > kMinSamples; }
 
  private:
-  const Config* best_ = nullptr;
+  size_t best_idx_ = ~size_t{0};
   std::vector<Config> candidates_;
   std::vector<CostDistribution> costs_;  // one per candidate
   size_t config_idx_ = 0;                // [0, candidates_.size())

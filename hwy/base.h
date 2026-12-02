@@ -87,6 +87,24 @@ namespace hwy {
 #define HWY_FENCE
 #endif
 
+// Marks a class as a non-owning view (`[[gsl::Pointer]]`) or resource owner
+// (`[[gsl::Owner]]`) so the compiler's lifetime analysis tracks
+// `HWY_LIFETIME_BOUND` across constructors and methods. Disabled on Clang < 13
+// due to false positives with `std::optional` of view types.
+#if (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(gsl::Pointer) && \
+    (!HWY_COMPILER_CLANG || HWY_COMPILER_CLANG >= 1300)
+#define HWY_ATTR_VIEW [[gsl::Pointer]]
+#else
+#define HWY_ATTR_VIEW
+#endif
+
+#if (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(gsl::Owner) && \
+    (!HWY_COMPILER_CLANG || HWY_COMPILER_CLANG >= 1300)
+#define HWY_ATTR_OWNER [[gsl::Owner]]
+#else
+#define HWY_ATTR_OWNER
+#endif
+
 //------------------------------------------------------------------------------
 // Abort / Warn
 

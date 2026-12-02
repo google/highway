@@ -26,11 +26,34 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "hwy/base.h"
 #include "hwy/per_target.h"
+
+#if HWY_CXX_LANG >= 201703L
+#if defined(__has_include)
+#if __has_include(<string_view>)
+#include <string_view>
+#if defined(__cpp_lib_string_view)
+#define HWY_ALIGNED_ALLOCATOR_HAVE_STRING_VIEW 1
+#endif
+#endif
+#endif
+#endif
+
+#if HWY_CXX_LANG >= 202002L
+#if defined(__has_include)
+#if __has_include(<span>)
+#include <span>  // NOLINT(build/c++20)
+#if defined(__cpp_lib_span)
+#define HWY_ALIGNED_ALLOCATOR_HAVE_SPAN 1
+#endif
+#endif
+#endif
+#endif
 
 namespace hwy {
 
@@ -293,7 +316,7 @@ class Span;
 // elements of type `T`, with bounds-checked indexing and support for custom
 // deleters (e.g. `FreeAlignedMemory` or `munmap`).
 template <typename T>
-class AlignedPtr {
+class HWY_ATTR_OWNER AlignedPtr {
   static_assert(IsTriviallyDestructible<T>(),
                 "AlignedPtr requires trivially destructible T");
 
@@ -410,8 +433,8 @@ class AlignedPtr {
 
   friend void swap(AlignedPtr& a, AlignedPtr& b) noexcept { a.swap(b); }
 
-  T* get() const noexcept { return ptr_; }
-  T* data() const noexcept { return ptr_; }
+  T* get() const noexcept HWY_LIFETIME_BOUND { return ptr_; }
+  T* data() const noexcept HWY_LIFETIME_BOUND { return ptr_; }
   size_t size() const noexcept { return size_; }
   size_t size_bytes() const noexcept { return size_ * sizeof(T); }
   bool empty() const noexcept { return size_ == 0; }
@@ -419,17 +442,17 @@ class AlignedPtr {
   explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
   // Bounds-checked element access.
-  T& operator[](size_t i) const {
+  T& operator[](size_t i) const HWY_LIFETIME_BOUND {
     HWY_DASSERT(i < size_);
     return ptr_[i];
   }
 
-  T* begin() const noexcept { return ptr_; }
-  T* end() const noexcept { return ptr_ + size_; }
-  const T* cbegin() const noexcept { return ptr_; }
-  const T* cend() const noexcept { return ptr_ + size_; }
+  T* begin() const noexcept HWY_LIFETIME_BOUND { return ptr_; }
+  T* end() const noexcept HWY_LIFETIME_BOUND { return ptr_ + size_; }
+  const T* cbegin() const noexcept HWY_LIFETIME_BOUND { return ptr_; }
+  const T* cend() const noexcept HWY_LIFETIME_BOUND { return ptr_ + size_; }
 
-  Span<T> span() const& noexcept;
+  Span<T> span() const& noexcept HWY_LIFETIME_BOUND;
   void span() && = delete;
 
   // Backward-compatible rvalue conversion for callers still using
@@ -530,6 +553,112 @@ struct HasSizeT<
   enum { value = 1 };
 };
 
+template <typename...>
+struct VoidTImpl {
+  using type = void;
+};
+template <typename... Ts>
+using VoidT = typename VoidTImpl<Ts...>::type;
+
+template <typename T>
+struct IsStdArrayT {
+  enum { value = 0 };
+};
+template <typename T, size_t N>
+struct IsStdArrayT<std::array<T, N>> {
+  enum { value = 1 };
+};
+
+template <typename T>
+struct IsInitializerListT {
+  enum { value = 0 };
+};
+template <typename T>
+struct IsInitializerListT<std::initializer_list<T>> {
+  enum { value = 1 };
+};
+
+template <typename T>
+struct IsStdStringViewT {
+  enum { value = 0 };
+};
+#if defined(HWY_ALIGNED_ALLOCATOR_HAVE_STRING_VIEW)
+template <typename CharT, typename Traits>
+struct IsStdStringViewT<std::basic_string_view<CharT, Traits>> {
+  enum { value = 1 };
+};
+#undef HWY_ALIGNED_ALLOCATOR_HAVE_STRING_VIEW
+#endif
+
+template <typename T>
+struct IsStdSpanT {
+  enum { value = 0 };
+};
+#if defined(HWY_ALIGNED_ALLOCATOR_HAVE_SPAN)
+template <typename T, size_t Extent>
+struct IsStdSpanT<std::span<T, Extent>> {
+  enum { value = 1 };
+};
+#undef HWY_ALIGNED_ALLOCATOR_HAVE_SPAN
+#endif
+
+template <typename T, typename = void>
+struct HasAbslIsViewT {
+  enum { present = 0, value = 0 };
+};
+template <typename T>
+struct HasAbslIsViewT<T, VoidT<decltype(T::absl_internal_is_view::value)>> {
+  enum { present = 1, value = T::absl_internal_is_view::value ? 1 : 0 };
+};
+
+template <typename T, typename = void, typename = void>
+struct HasSameConstAndMutDataT {
+  enum { value = 0 };
+};
+template <typename T>
+struct HasSameConstAndMutDataT<
+    T, VoidT<decltype(DeclVal<const T&>().data())>,
+    VoidT<decltype(DeclVal<T&>().data())>> {
+  enum {
+    value = IsSame<decltype(DeclVal<const T&>().data()),
+                   decltype(DeclVal<T&>().data())>()
+  };
+};
+
+template <typename C>
+static constexpr bool IsStdView() {
+  return IsStdStringViewT<RemoveCvRef<C>>::value ||
+         IsStdSpanT<RemoveCvRef<C>>::value;
+}
+
+// Explicitly opted-in or standard non-owning view types that are safe to
+// convert even from rvalues (`absl_internal_is_view == std::true_type`,
+// `std::basic_string_view`, `std::span`). Honors explicit `false_type` opt-out.
+template <typename C>
+static constexpr bool IsKnownView() {
+  return HasAbslIsViewT<RemoveCvRef<C>>::present
+             ? (HasAbslIsViewT<RemoveCvRef<C>>::value != 0)
+             : IsStdView<C>();
+}
+
+// View detection used ONLY to omit `HWY_LIFETIME_BOUND` on lvalue container
+// references (avoiding false positives when converting a local or by-value view
+// to `hwy::Span`). Honors explicit `absl_internal_is_view` (including
+// `std::false_type` opt-out) without falling through to the heuristic. Rvalue
+// `= delete` guards check `!IsKnownView<C>()` instead so trivially-copyable
+// inline-buffer PODs matching the structural heuristic remain rejected as
+// rvalues.
+template <typename C>
+static constexpr bool IsView() {
+  return HasAbslIsViewT<RemoveCvRef<C>>::present
+             ? (HasAbslIsViewT<RemoveCvRef<C>>::value != 0)
+             : (IsStdView<C>() ||
+                (IsTriviallyCopyable<RemoveCvRef<C>>() &&
+                 !IsStdArrayT<RemoveCvRef<C>>::value &&
+                 !IsInitializerListT<RemoveCvRef<C>>::value &&
+                 HasSameConstAndMutDataT<RemoveCvRef<C>>::value));
+}
+
 template <typename T, typename C>
 static constexpr bool IsCompatibleContainer() {
   // Exclude Span because those are always safe to copy (view types).
@@ -541,19 +670,21 @@ static constexpr bool IsCompatibleContainer() {
 // A simple span containing data and size of data.
 
 template <typename T>
-class Span {
+class HWY_ATTR_VIEW Span {
  public:
   using value_type = T;
+  using absl_internal_is_view = std::true_type;
 
   constexpr Span() noexcept = default;
-  constexpr Span(T* data, size_t size) noexcept : size_(size), data_(data) {}
+  constexpr Span(T* data HWY_LIFETIME_BOUND, size_t size) noexcept
+      : size_(size), data_(data) {}
 
   // Construct from pointers.
   template <typename Begin, typename End,
             EnableIf<!IsInteger<Begin>() && !IsInteger<End>() &&
                      IsConvertible<Begin, T*>() && IsConvertible<End, T*>()>* =
                 nullptr>
-  constexpr Span(Begin begin, End end) noexcept
+  constexpr Span(Begin begin HWY_LIFETIME_BOUND, End end) noexcept
       : size_(
             static_cast<size_t>(static_cast<T*>(end) - static_cast<T*>(begin))),
         data_(static_cast<T*>(begin)) {
@@ -562,27 +693,47 @@ class Span {
 
   // Construct from C-style fixed-size array.
   template <typename U, size_t N, EnableIf<IsConvertible<U*, T*>()>* = nullptr>
-  constexpr Span(U (&arr)[N]) noexcept : size_(N), data_(arr) {}
+  constexpr Span(U (&arr HWY_LIFETIME_BOUND)[N]) noexcept
+      : size_(N), data_(arr) {}
 
   // Construct from compatible Span (e.g. Span<T> to Span<const T>).
   template <typename U, EnableIf<IsConvertible<U*, T*>()>* = nullptr>
   constexpr Span(const Span<U>& other) noexcept
       : size_(other.size()), data_(other.data()) {}
 
-  // Construct from mutable lvalue container.
+  // Construct from mutable lvalue owning container.
   template <typename C,
-            EnableIf<detail::IsCompatibleContainer<T, C&>()>* = nullptr>
-  constexpr Span(C& c) : size_(c.size()), data_(c.data()) {}
+            EnableIf<detail::IsCompatibleContainer<T, C&>() &&
+                     !detail::IsView<C>()>* = nullptr>
+  constexpr Span(C& c HWY_LIFETIME_BOUND) : size_(c.size()), data_(c.data()) {}
 
-  // Construct from const lvalue container.
+  // Construct from const lvalue owning container.
   template <typename C,
-            EnableIf<detail::IsCompatibleContainer<T, const C&>()>* = nullptr>
+            EnableIf<detail::IsCompatibleContainer<T, const C&>() &&
+                     !detail::IsView<C>()>* = nullptr>
+  constexpr Span(const C& c HWY_LIFETIME_BOUND)
+      : size_(c.size()), data_(c.data()) {}
+
+  // Delete rvalue construction for all non-known-view containers (including
+  // heuristic `IsView` matches such as trivially-copyable inline-buffer PODs)
+  // to prevent dangling pointers.
+  template <typename C,
+            EnableIf<detail::IsCompatibleContainer<T, const C&>() &&
+                     !detail::IsKnownView<C>()>* = nullptr>
+  Span(const C&&) = delete;
+
+  // Construct from non-owning view (e.g. `std::string_view`, `std::span`,
+  // `absl::Span`). Distinct template parameter type (`**`) avoids redeclaration
+  // conflicts while omitting `HWY_LIFETIME_BOUND` on the view reference.
+  template <typename C,
+            EnableIf<detail::IsCompatibleContainer<T, const C&>() &&
+                     detail::IsView<C>()>** = nullptr>
   constexpr Span(const C& c) : size_(c.size()), data_(c.data()) {}
 
-  // Delete rvalue container construction to prevent dangling pointers.
   template <typename C,
-            EnableIf<detail::IsCompatibleContainer<T, const C&>()>* = nullptr>
-  Span(const C&&) = delete;
+            EnableIf<!IsConst<C>() && detail::IsCompatibleContainer<T, C&>() &&
+                     detail::IsView<C>()>** = nullptr>
+  constexpr Span(C& c) : size_(c.size()), data_(c.data()) {}
 
   // Copies the contents of the non-const initializer lists to the span.
   template <typename T2 = T, EnableIf<!IsConst<T2>()>* = nullptr>
@@ -674,20 +825,20 @@ class Span {
 };
 
 template <typename T>
-Span<T> AlignedPtr<T>::span() const& noexcept {
+Span<T> AlignedPtr<T>::span() const& noexcept HWY_LIFETIME_BOUND {
   return Span<T>(ptr_, size_);
 }
 
 // Returns a read-only view of the bytes in the span.
 template <typename T>
-Span<const uint8_t> as_bytes(Span<T> s) noexcept {
+Span<const uint8_t> as_bytes(Span<T> s HWY_LIFETIME_BOUND) noexcept {
   return Span<const uint8_t>(reinterpret_cast<const uint8_t*>(s.data()),
                              s.size_bytes());
 }
 
 // Returns a writable view of the bytes in the span.
 template <typename T, EnableIf<!IsConst<T>()>* = nullptr>
-Span<uint8_t> as_writable_bytes(Span<T> s) noexcept {
+Span<uint8_t> as_writable_bytes(Span<T> s HWY_LIFETIME_BOUND) noexcept {
   return Span<uint8_t>(reinterpret_cast<uint8_t*>(s.data()), s.size_bytes());
 }
 
@@ -700,59 +851,94 @@ Span<uint8_t> as_writable_bytes(Span<T> s) noexcept {
 // string literal is `const char[N]`, so `ByteSpan("abc")` includes the trailing
 // NUL (4 bytes); pass `std::string` or `ByteSpan("abc", 3)` to exclude it.
 template <typename T, EnableIf<!IsSame<RemoveCvRef<T>, void>()>* = nullptr>
-Span<const uint8_t> ByteSpan(const T* ptr, size_t count) noexcept {
+Span<const uint8_t> ByteSpan(const T* ptr HWY_LIFETIME_BOUND,
+                             size_t count) noexcept {
   static_assert(IsTriviallyCopyable<RemoveCvRef<T>>(),
                 "ByteSpan requires trivially copyable T");
   HWY_DASSERT(count <= LimitsMax<size_t>() / sizeof(T));
   return Span<const uint8_t>(reinterpret_cast<const uint8_t*>(ptr),
                              count * sizeof(T));
 }
-inline Span<const uint8_t> ByteSpan(const void* ptr, size_t bytes) noexcept {
+inline Span<const uint8_t> ByteSpan(const void* ptr HWY_LIFETIME_BOUND,
+                                    size_t bytes) noexcept {
   return Span<const uint8_t>(static_cast<const uint8_t*>(ptr), bytes);
 }
 template <typename T, size_t N>
-Span<const uint8_t> ByteSpan(const T (&arr)[N]) noexcept {
+Span<const uint8_t> ByteSpan(const T (&arr HWY_LIFETIME_BOUND)[N]) noexcept {
   return ByteSpan(arr, N);
 }
 template <typename T>
-Span<const uint8_t> ByteSpan(Span<T> s) noexcept {
+Span<const uint8_t> ByteSpan(Span<T> s HWY_LIFETIME_BOUND) noexcept {
   return ByteSpan(s.data(), s.size());
 }
 template <typename C, EnableIf<!detail::IsSpan<C>() && !IsArray<C>() &&
+                               !detail::IsView<C>() &&
                                detail::HasDataT<const C&, const void*>::value &&
                                detail::HasSizeT<const C&>::value>* = nullptr>
-Span<const uint8_t> ByteSpan(const C& c) noexcept {
+Span<const uint8_t> ByteSpan(const C& c HWY_LIFETIME_BOUND) noexcept {
   return ByteSpan(c.data(), c.size());
 }
 template <typename C, EnableIf<!detail::IsSpan<C>() && !IsArray<C>() &&
+                               !detail::IsKnownView<C>() &&
                                detail::HasDataT<const C&, const void*>::value &&
                                detail::HasSizeT<const C&>::value>* = nullptr>
 void ByteSpan(const C&&) = delete;
+template <typename C,
+          EnableIf<!detail::IsSpan<C>() && !IsArray<C>() &&
+                   detail::IsView<C>() &&
+                   detail::HasDataT<const C&, const void*>::value &&
+                   detail::HasSizeT<const C&>::value>** = nullptr>
+Span<const uint8_t> ByteSpan(const C& c) noexcept {
+  return ByteSpan(c.data(), c.size());
+}
 
 // Mutable counterpart of `ByteSpan`.
 template <typename T,
           EnableIf<!IsConst<T>() && !IsSame<RemoveCvRef<T>, void>()>* = nullptr>
-Span<uint8_t> WritableByteSpan(T* ptr, size_t count) noexcept {
+Span<uint8_t> WritableByteSpan(T* ptr HWY_LIFETIME_BOUND,
+                               size_t count) noexcept {
   static_assert(IsTriviallyCopyable<RemoveCvRef<T>>(),
                 "WritableByteSpan requires trivially copyable T");
   HWY_DASSERT(count <= LimitsMax<size_t>() / sizeof(T));
   return Span<uint8_t>(reinterpret_cast<uint8_t*>(ptr), count * sizeof(T));
 }
-inline Span<uint8_t> WritableByteSpan(void* ptr, size_t bytes) noexcept {
+inline Span<uint8_t> WritableByteSpan(void* ptr HWY_LIFETIME_BOUND,
+                                      size_t bytes) noexcept {
   return Span<uint8_t>(static_cast<uint8_t*>(ptr), bytes);
 }
 template <typename T, size_t N, EnableIf<!IsConst<T>()>* = nullptr>
-Span<uint8_t> WritableByteSpan(T (&arr)[N]) noexcept {
+Span<uint8_t> WritableByteSpan(T (&arr HWY_LIFETIME_BOUND)[N]) noexcept {
   return WritableByteSpan(arr, N);
 }
 template <typename T, EnableIf<!IsConst<T>()>* = nullptr>
-Span<uint8_t> WritableByteSpan(Span<T> s) noexcept {
+Span<uint8_t> WritableByteSpan(Span<T> s HWY_LIFETIME_BOUND) noexcept {
   return WritableByteSpan(s.data(), s.size());
 }
 template <typename C,
           EnableIf<!IsConst<C>() && !detail::IsSpan<C>() && !IsArray<C>() &&
-                   detail::HasDataT<C&, void*>::value &&
+                   !detail::IsView<C>() && detail::HasDataT<C&, void*>::value &&
                    detail::HasSizeT<C&>::value>* = nullptr>
+Span<uint8_t> WritableByteSpan(C& c HWY_LIFETIME_BOUND) noexcept {
+  return WritableByteSpan(c.data(), c.size());
+}
+template <typename C,
+          EnableIf<!detail::IsSpan<C>() && !IsArray<C>() &&
+                   !detail::IsKnownView<C>() &&
+                   detail::HasDataT<const C&, void*>::value &&
+                   detail::HasSizeT<const C&>::value>* = nullptr>
+void WritableByteSpan(const C&&) = delete;
+template <typename C,
+          EnableIf<!detail::IsSpan<C>() && !IsArray<C>() &&
+                   detail::IsView<C>() &&
+                   detail::HasDataT<const C&, void*>::value &&
+                   detail::HasSizeT<const C&>::value>** = nullptr>
+Span<uint8_t> WritableByteSpan(const C& c) noexcept {
+  return WritableByteSpan(c.data(), c.size());
+}
+template <typename C,
+          EnableIf<!IsConst<C>() && !detail::IsSpan<C>() && !IsArray<C>() &&
+                   detail::IsView<C>() && detail::HasDataT<C&, void*>::value &&
+                   detail::HasSizeT<C&>::value>** = nullptr>
 Span<uint8_t> WritableByteSpan(C& c) noexcept {
   return WritableByteSpan(c.data(), c.size());
 }
@@ -777,7 +963,7 @@ Span(const U&) -> Span<const RemoveRef<decltype(*DeclVal<const U&>().data())>>;
 // To maintain alignment, the innermost dimension will be padded to ensure all
 // innermost arrays are aligned.
 template <typename T, size_t axes>
-class AlignedNDArray {
+class HWY_ATTR_OWNER AlignedNDArray {
   static_assert(IsTrivial<T>(),
                 "AlignedNDArray can only contain trivial types");
 
@@ -807,24 +993,30 @@ class AlignedNDArray {
   }
 
   // Returns a span containing the innermost array at the provided indices.
-  Span<T> operator[](std::array<const size_t, axes - 1> indices) {
+  Span<T> operator[](std::array<const size_t, axes - 1> indices)
+      HWY_LIFETIME_BOUND {
     return Span<T>(buffer_.get() + Offset(indices), sizes_[indices.size()]);
   }
 
   // Returns a const span containing the innermost array at the provided
   // indices.
-  Span<const T> operator[](std::array<const size_t, axes - 1> indices) const {
+  Span<const T> operator[](std::array<const size_t, axes - 1> indices) const
+      HWY_LIFETIME_BOUND {
     return Span<const T>(buffer_.get() + Offset(indices),
                          sizes_[indices.size()]);
   }
 
   // Returns the shape of the array, which might be smaller than the allocated
   // buffer after padding the last axis to alignment.
-  const std::array<size_t, axes>& shape() const { return shape_; }
+  const std::array<size_t, axes>& shape() const HWY_LIFETIME_BOUND {
+    return shape_;
+  }
 
   // Returns the shape of the allocated buffer, which might be larger than the
   // used size of the array after padding to alignment.
-  const std::array<size_t, axes>& memory_shape() const { return memory_shape_; }
+  const std::array<size_t, axes>& memory_shape() const HWY_LIFETIME_BOUND {
+    return memory_shape_;
+  }
 
   // Returns the size of the array, which might be smaller than the allocated
   // buffer after padding the last axis to alignment.
@@ -835,10 +1027,10 @@ class AlignedNDArray {
   size_t memory_size() const { return memory_sizes_[0]; }
 
   // Returns a pointer to the allocated buffer.
-  T* data() { return buffer_.get(); }
+  T* data() HWY_LIFETIME_BOUND { return buffer_.get(); }
 
   // Returns a const pointer to the buffer.
-  const T* data() const { return buffer_.get(); }
+  const T* data() const HWY_LIFETIME_BOUND { return buffer_.get(); }
 
   // Truncates the array by updating its shape.
   //

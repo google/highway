@@ -216,11 +216,15 @@
 // Indicates that a returned pointer/reference (or constructed object) refers to
 // a resource owned by the annotated parameter or implicit `*this` object, so
 // the compiler can diagnose dangling references/pointers at compile time.
+// In C mode, Clang <= 19 reports `__has_attribute(lifetimebound)` as 1 but
+// ignores the attribute with `-Wignored-attributes`; only enable the GNU
+// spelling in C++ or on Clang >= 20.
 #if (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(clang::lifetimebound)
 #define HWY_LIFETIME_BOUND [[clang::lifetimebound]]
 #elif (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(msvc::lifetimebound)
 #define HWY_LIFETIME_BOUND [[msvc::lifetimebound]]
-#elif HWY_HAS_ATTRIBUTE(lifetimebound)
+#elif HWY_HAS_ATTRIBUTE(lifetimebound) && \
+    (defined(__cplusplus) || !HWY_COMPILER_CLANG || HWY_COMPILER_CLANG >= 2000)
 #define HWY_LIFETIME_BOUND __attribute__((lifetimebound))
 #else
 #define HWY_LIFETIME_BOUND

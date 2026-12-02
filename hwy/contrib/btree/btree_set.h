@@ -95,7 +95,7 @@ HWY_BTREE_SET_DISPATCH_DECLARE(uint64_t);
 //     if (ShouldErase(*it)) it = s.erase(it); else ++it;
 //   }
 template <typename KeyT>
-class BTreeSet {
+class HWY_ATTR_OWNER BTreeSet {
  public:
   using key_type = KeyT;
   using value_type = KeyT;
@@ -166,7 +166,7 @@ class BTreeSet {
     const KeyT* operator->() const HWY_LIFETIME_BOUND { return &val; }
   };
 
-  class const_iterator {
+  class HWY_ATTR_VIEW const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = KeyT;
@@ -175,8 +175,8 @@ class BTreeSet {
     using pointer = SetConstRef;
 
     const_iterator() = default;
-    const_iterator(const LeafT* leaf, size_t slot,
-                   const LeafT* last_leaf = nullptr)
+    const_iterator(const LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
+                   const LeafT* last_leaf HWY_LIFETIME_BOUND = nullptr)
         : leaf_(leaf), slot_(slot), last_leaf_(last_leaf) {}
 
     auto operator*() const {
@@ -240,7 +240,7 @@ class BTreeSet {
     const LeafT* last_leaf_ = nullptr;
   };
 
-  class iterator : public const_iterator {
+  class HWY_ATTR_VIEW iterator : public const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = KeyT;
@@ -249,7 +249,8 @@ class BTreeSet {
     using pointer = SetConstRef;
 
     iterator() = default;
-    iterator(LeafT* leaf, size_t slot, LeafT* last_leaf = nullptr)
+    iterator(LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
+             LeafT* last_leaf HWY_LIFETIME_BOUND = nullptr)
         : const_iterator(leaf, slot, last_leaf) {}
 
     auto operator*() const {
@@ -287,7 +288,7 @@ class BTreeSet {
     LeafT* leaf() const { return const_cast<LeafT*>(this->leaf_); }
   };
 
-  class const_reverse_iterator {
+  class HWY_ATTR_VIEW const_reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = KeyT;
@@ -296,7 +297,8 @@ class BTreeSet {
     using pointer = SetConstRef;
 
     const_reverse_iterator() = default;
-    explicit const_reverse_iterator(const_iterator it) : current_(it) {}
+    explicit const_reverse_iterator(const_iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -342,7 +344,7 @@ class BTreeSet {
     const_iterator current_;
   };
 
-  class reverse_iterator {
+  class HWY_ATTR_VIEW reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = KeyT;
@@ -351,7 +353,8 @@ class BTreeSet {
     using pointer = SetConstRef;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it) : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -416,32 +419,38 @@ class BTreeSet {
   using pointer = typename iterator::pointer;                  // SetConstRef
   using const_pointer = typename const_iterator::pointer;      // SetConstRef
 
-  iterator begin() {
+  iterator begin() HWY_LIFETIME_BOUND {
     return iterator(state_.first_leaf_, 0, state_.last_leaf_);
   }
-  const_iterator cbegin() const { return begin(); }
-  const_iterator begin() const {
+  const_iterator cbegin() const HWY_LIFETIME_BOUND { return begin(); }
+  const_iterator begin() const HWY_LIFETIME_BOUND {
     return const_iterator(state_.first_leaf_, 0, state_.last_leaf_);
   }
-  iterator end() { return iterator(nullptr, 0, state_.last_leaf_); }
-  const_iterator end() const {
+  iterator end() HWY_LIFETIME_BOUND {
+    return iterator(nullptr, 0, state_.last_leaf_);
+  }
+  const_iterator end() const HWY_LIFETIME_BOUND {
     return const_iterator(nullptr, 0, state_.last_leaf_);
   }
-  const_iterator cend() const { return end(); }
+  const_iterator cend() const HWY_LIFETIME_BOUND { return end(); }
 
-  reverse_iterator rbegin() { return reverse_iterator(end()); }
-  const_reverse_iterator rbegin() const {
+  reverse_iterator rbegin() HWY_LIFETIME_BOUND {
+    return reverse_iterator(end());
+  }
+  const_reverse_iterator rbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(end());
   }
-  const_reverse_iterator crbegin() const {
+  const_reverse_iterator crbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(end());
   }
 
-  reverse_iterator rend() { return reverse_iterator(begin()); }
-  const_reverse_iterator rend() const {
+  reverse_iterator rend() HWY_LIFETIME_BOUND {
+    return reverse_iterator(begin());
+  }
+  const_reverse_iterator rend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(begin());
   }
-  const_reverse_iterator crend() const {
+  const_reverse_iterator crend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(begin());
   }
 
@@ -467,30 +476,30 @@ class BTreeSet {
   // ---------------------------------------------------------------------------
   // Range Queries & Mutation
   // ---------------------------------------------------------------------------
-  const_iterator lower_bound(KeyT key) const {
+  const_iterator lower_bound(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::LowerBound(&state_, KeyCodec<KeyT>::ToStorage(key));
     return const_iterator(res.first, res.second, state_.last_leaf_);
   }
-  const_iterator upper_bound(KeyT key) const {
+  const_iterator upper_bound(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::UpperBound(&state_, KeyCodec<KeyT>::ToStorage(key));
     return const_iterator(res.first, res.second, state_.last_leaf_);
   }
-  const_iterator find(KeyT key) const {
+  const_iterator find(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::Find(&state_, KeyCodec<KeyT>::ToStorage(key));
     return const_iterator(res.first, res.second, state_.last_leaf_);
   }
 
-  iterator lower_bound(KeyT key) {
+  iterator lower_bound(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeSet*>(this)->lower_bound(key);
     return iterator(const_cast<LeafT*>(it.node()), it.slot(),
                     state_.last_leaf_);
   }
-  iterator upper_bound(KeyT key) {
+  iterator upper_bound(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeSet*>(this)->upper_bound(key);
     return iterator(const_cast<LeafT*>(it.node()), it.slot(),
                     state_.last_leaf_);
   }
-  iterator find(KeyT key) {
+  iterator find(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeSet*>(this)->find(key);
     return iterator(const_cast<LeafT*>(it.node()), it.slot(),
                     state_.last_leaf_);
@@ -498,25 +507,26 @@ class BTreeSet {
 
   // Inserts `key`. Returns (iterator to the element, whether it was inserted).
   // If an insertion occurs, all other iterators are invalidated.
-  std::pair<iterator, bool> insert(KeyT key) {
+  std::pair<iterator, bool> insert(KeyT key) HWY_LIFETIME_BOUND {
     auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key));
     return {iterator(res.first.first, res.first.second, state_.last_leaf_),
             res.second};
   }
   template <typename... Args>
-  std::pair<iterator, bool> emplace(Args&&... args) {
+  std::pair<iterator, bool> emplace(Args&&... args) HWY_LIFETIME_BOUND {
     return insert(KeyT(std::forward<Args>(args)...));
   }
   // Inserts `key` using `hint` as a suggestion for the insertion position.
   // Returns an iterator to the inserted or existing element. If an insertion
   // occurs, all other iterators are invalidated.
-  iterator insert(const_iterator hint, KeyT key) {
+  iterator insert(const_iterator hint, KeyT key) HWY_LIFETIME_BOUND {
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key));
     return iterator(res.first, res.second, state_.last_leaf_);
   }
   template <typename... Args>
-  iterator emplace_hint(const_iterator hint, Args&&... args) {
+  iterator emplace_hint(const_iterator hint, Args&&... args)
+      HWY_LIFETIME_BOUND {
     return insert(hint, KeyT(std::forward<Args>(args)...));
   }
   // Erases `key` if present. Returns the number of elements erased (0 or 1).
@@ -526,14 +536,18 @@ class BTreeSet {
   }
   // Erases the element at `pos` (must not be end()). Returns an iterator to the
   // following element, or end(). All other iterators are invalidated.
-  iterator erase(const_iterator pos) {
+  iterator erase(const_iterator pos) HWY_LIFETIME_BOUND {
     auto res = Dispatch::EraseIter(&state_, pos.leaf(), pos.slot());
     return iterator(res.first, res.second, state_.last_leaf_);
   }
 
-  const LeafT* last_leaf() const { return state_.last_leaf_; }
-  LeafT* last_leaf() { return state_.last_leaf_; }
-  const BTreeState<StorageKeyT, LeafT>* state() const { return &state_; }
+  const LeafT* last_leaf() const HWY_LIFETIME_BOUND {
+    return state_.last_leaf_;
+  }
+  LeafT* last_leaf() HWY_LIFETIME_BOUND { return state_.last_leaf_; }
+  const BTreeState<StorageKeyT, LeafT>* state() const HWY_LIFETIME_BOUND {
+    return &state_;
+  }
 
   // Batch Query (Amortizes dynamic dispatch overhead)
   bool contains(KeyT key) const { return Contains(key); }

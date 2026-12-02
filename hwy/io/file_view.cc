@@ -89,7 +89,8 @@ Status FileView::Read(uint64_t offset, Span<uint8_t> to) const {
   return Status(avail);
 }
 
-Span<const uint8_t> FileView::MaybeSpan(uint64_t offset, size_t size) const {
+Span<const uint8_t> FileView::MaybeSpan(
+    uint64_t offset, size_t size) const HWY_LIFETIME_BOUND {
   if (IsClosed() || !SumFits<int64_t>(begin_, size_) ||
       !SumFits<int64_t>(offset, size) || !SumWithin(offset, size, size_)) {
     return Span<const uint8_t>();
