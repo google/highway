@@ -377,6 +377,26 @@ HWY_NOINLINE void TestAllDemoteUI64ToFloat() {
 #endif
 }
 
+constexpr uint32_t kBF16DemoteNonNaNBits[] = {
+    0x00000000u,  // +0.0
+    0x80000000u,  // -0.0
+    0x7F800000u,  // +Inf
+    0xFF800000u,  // -Inf
+};
+constexpr size_t kNumBF16DemoteNonNaN =
+    sizeof(kBF16DemoteNonNaNBits) / sizeof(kBF16DemoteNonNaNBits[0]);
+
+constexpr uint32_t kBF16DemoteNaNBits[] = {
+    0x7FC00000u,  // +qNaN
+    0xFFC00000u,  // -qNaN
+    0x7F800001u,  // +sNaN (upper 16 bits == +Inf)
+    0xFF800001u,  // -sNaN (upper 16 bits == -Inf)
+    0x7FFF8001u,  // +qNaN (rounding carries 0x7FFF -> 0x8000)
+    0xFFFF8001u,  // -qNaN (rounding carries 0xFFFF)
+};
+constexpr size_t kNumBF16DemoteNaN =
+    sizeof(kBF16DemoteNaNBits) / sizeof(kBF16DemoteNaNBits[0]);
+
 struct TestDemoteToBF16 {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D from_d) {
@@ -435,6 +455,35 @@ struct TestDemoteToBF16 {
       Store(BitCast(to_d, expected_vect), to_d, expected.get());
 
       HWY_ASSERT_VEC_EQ(to_d, expected.get(), actual);
+    }
+
+    // Verify special values: +/-0, +/-Inf, and NaNs (quiet, signaling, and
+    // carry-prone mantissa payloads must all remain NaN). Compare unsigned
+    // 16-bit bit patterns so +0.0 and -0.0 are distinguished.
+    for (size_t offset = 0; offset < kNumBF16DemoteNonNaN; offset += N) {
+      for (size_t i = 0; i < N; ++i) {
+        const uint32_t bits =
+            kBF16DemoteNonNaNBits[(offset + i) % kNumBF16DemoteNonNaN];
+        from[i] = BitCastScalar<float>(bits);
+        expected[i] = bfloat16_t::FromBits(static_cast<uint16_t>(bits >> 16));
+      }
+      HWY_ASSERT_VEC_EQ(
+          du16, BitCast(du16, Load(to_d, expected.get())),
+          BitCast(du16, DemoteTo(to_d, Load(from_d, from.get()))));
+    }
+
+    auto actual_bf16 = AllocateAligned<bfloat16_t>(N);
+    HWY_ASSERT(actual_bf16);
+    for (size_t offset = 0; offset < kNumBF16DemoteNaN; offset += N) {
+      for (size_t i = 0; i < N; ++i) {
+        from[i] = BitCastScalar<float>(
+            kBF16DemoteNaNBits[(offset + i) % kNumBF16DemoteNaN]);
+      }
+      Store(DemoteTo(to_d, Load(from_d, from.get())), to_d, actual_bf16.get());
+      for (size_t i = 0; i < N; ++i) {
+        const uint16_t bits = BitCastScalar<uint16_t>(actual_bf16[i]);
+        HWY_ASSERT((bits & 0x7FFFu) > 0x7F80u);
+      }
     }
   }
 };
@@ -554,6 +603,53 @@ class TestReorderDemote2To {
       HWY_ASSERT_VEC_EQ(d32, expected.get() + 0, Load(d32, actual.get() + 0));
       HWY_ASSERT_VEC_EQ(d32, expected.get() + N, Load(d32, actual.get() + N));
     }
+
+    // Verify NaN, +/-0, and +/-Inf handling (permutation-invariant checks).
+    for (size_t offset = 0; offset < kNumBF16DemoteNaN; offset += 2 * N) {
+      for (size_t i = 0; i < 2 * N; ++i) {
+        expected[i] = BitCastScalar<float>(
+            kBF16DemoteNaNBits[(offset + i) % kNumBF16DemoteNaN]);
+      }
+      const auto f0 = Load(d32, expected.get() + 0);
+      const auto f1 = Load(d32, expected.get() + N);
+      Store(ReorderDemote2To(dbf16, f0, f1), dbf16, temp16.get());
+      for (size_t i = 0; i < 2 * N; ++i) {
+        const uint16_t bits = BitCastScalar<uint16_t>(temp16[i]);
+        HWY_ASSERT((bits & 0x7FFFu) > 0x7F80u);
+      }
+    }
+
+    const auto pos_zero = Set(d32, BitCastScalar<float>(uint32_t{0x00000000u}));
+    const auto neg_zero = Set(d32, BitCastScalar<float>(uint32_t{0x80000000u}));
+    Store(ReorderDemote2To(dbf16, pos_zero, neg_zero), dbf16, temp16.get());
+    size_t pos_zero_count = 0;
+    size_t neg_zero_count = 0;
+    for (size_t i = 0; i < 2 * N; ++i) {
+      const uint16_t bits = BitCastScalar<uint16_t>(temp16[i]);
+      if (bits == 0x0000u) {
+        ++pos_zero_count;
+      } else if (bits == 0x8000u) {
+        ++neg_zero_count;
+      }
+    }
+    HWY_ASSERT_EQ(N, pos_zero_count);
+    HWY_ASSERT_EQ(N, neg_zero_count);
+
+    const auto pos_inf = Set(d32, BitCastScalar<float>(uint32_t{0x7F800000u}));
+    const auto neg_inf = Set(d32, BitCastScalar<float>(uint32_t{0xFF800000u}));
+    Store(ReorderDemote2To(dbf16, pos_inf, neg_inf), dbf16, temp16.get());
+    size_t pos_inf_count = 0;
+    size_t neg_inf_count = 0;
+    for (size_t i = 0; i < 2 * N; ++i) {
+      const uint16_t bits = BitCastScalar<uint16_t>(temp16[i]);
+      if (bits == 0x7F80u) {
+        ++pos_inf_count;
+      } else if (bits == 0xFF80u) {
+        ++neg_inf_count;
+      }
+    }
+    HWY_ASSERT_EQ(N, pos_inf_count);
+    HWY_ASSERT_EQ(N, neg_inf_count);
 #else  // HWY_SCALAR
     (void)d32;
 #endif
@@ -724,6 +820,37 @@ struct TestFloatOrderedDemote2To {
       // Store the adjusted expected_vect back into expected
       Store(BitCast(dn, expected_vect), dn, expected.get());
       HWY_ASSERT_VEC_EQ(dn, expected.get(), actual);
+    }
+
+    if (IsSame<TN, bfloat16_t>()) {
+      for (size_t offset = 0; offset < kNumBF16DemoteNonNaN; offset += twiceN) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          const uint32_t bits =
+              kBF16DemoteNonNaNBits[(offset + i) % kNumBF16DemoteNonNaN];
+          from[i] = BitCastScalar<TF>(bits);
+          expected[i] = BitCastScalar<TN>(static_cast<uint16_t>(bits >> 16));
+        }
+        const auto actual = OrderedDemote2To(dn, Load(df, from.get()),
+                                             Load(df, from.get() + N));
+        HWY_ASSERT_VEC_EQ(du16, BitCast(du16, Load(dn, expected.get())),
+                          BitCast(du16, actual));
+      }
+
+      auto actual_bf16 = AllocateAligned<TN>(twiceN);
+      HWY_ASSERT(actual_bf16);
+      for (size_t offset = 0; offset < kNumBF16DemoteNaN; offset += twiceN) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          from[i] = BitCastScalar<TF>(
+              kBF16DemoteNaNBits[(offset + i) % kNumBF16DemoteNaN]);
+        }
+        Store(OrderedDemote2To(dn, Load(df, from.get()),
+                               Load(df, from.get() + N)),
+              dn, actual_bf16.get());
+        for (size_t i = 0; i < twiceN; ++i) {
+          const uint16_t bits = BitCastScalar<uint16_t>(actual_bf16[i]);
+          HWY_ASSERT((bits & 0x7FFFu) > 0x7F80u);
+        }
+      }
     }
 #else
     (void)dn;
