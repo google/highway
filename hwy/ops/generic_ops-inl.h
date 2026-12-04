@@ -501,12 +501,8 @@ HWY_API Mask<DTo> DemoteMaskTo(DTo d_to, DFrom d_from, Mask<DFrom> m) {
 #endif  // HWY_NATIVE_DEMOTE_MASK_TO
 
 // ------------------------------ InsertIntoUpper
-#if (defined(HWY_NATIVE_LOAD_HIGHER) == defined(HWY_TARGET_TOGGLE))
-#ifdef HWY_NATIVE_LOAD_HIGHER
-#undef HWY_NATIVE_LOAD_HIGHER
-#else
-#define HWY_NATIVE_LOAD_HIGHER
-#endif
+
+// No specialization exists. Deprecated, clang is able to fuse Combine.
 template <class D, typename T, class V = VFromD<D>(), HWY_IF_LANES_GT_D(D, 1),
           HWY_IF_POW2_GT_D(D, -3)>
 HWY_API V InsertIntoUpper(D d, T* p, V a) {
@@ -514,7 +510,6 @@ HWY_API V InsertIntoUpper(D d, T* p, V a) {
   const VFromD<decltype(dh)> b = LoadU(dh, p);
   return Combine(d, b, LowerHalf(a));
 }
-#endif  // HWY_NATIVE_LOAD_HIGHER
 
 // ------------------------------ CombineMasks
 

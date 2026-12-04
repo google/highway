@@ -1002,9 +1002,9 @@ not a concern, these are equivalent to, and potentially more efficient than,
     b[i]` saturated to the minimum/maximum representable value, or `no[i]` if
     `m[i]` is false.
 *   `V`: `{u,i}{8,16}` \
-    <code>V **MaskedSatSubOr**(V no, M m, V a, V b)</code>: returns `a[i] +
-    b[i]` saturated to the minimum/maximum representable value, or `no[i]` if
-    `m[i]` is false.
+    <code>V **MaskedSatSubOr**(V no, M m, V a, V b)</code>: returns
+    `a[i] - b[i]` saturated to the minimum/maximum representable value, or
+    `no[i]` if `m[i]` is false.
 *   `V`: `{i,f}` \
     <code>V **MaskedAbsOr**(V no, M m, V a)</code>: returns the absolute value
     of `a[i]` where m is active and returns `no[i]` otherwise.
