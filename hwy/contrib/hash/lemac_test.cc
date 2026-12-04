@@ -383,7 +383,29 @@ void CheckUpdate() {
   FillRandom(in.data(), in.size(), 789);
 
   State reused;
-  for (size_t tail : {size_t{0}, size_t{1}, size_t{300}}) {
+  // Also cover an odd-step bulk finalize (>= 33 steps, e.g. 4225 B for x2) so
+  // dual-stripe kFinalize exercises the trailing single step after bulk pairs.
+  const size_t kOddBulkSize = 33 * State::kStepBytes + 1;
+  {
+    uint8_t expected_odd[kHashBytes];
+    LeMacHash(lemac_key, nonce, in.data(), kOddBulkSize, expected_odd);
+    const HashBytes out16 = HashWith<kStripes, CappedTag<uint8_t, 16> >(
+        lemac_key, nonce, in.data(), kOddBulkSize);
+    HWY_ASSERT_ARRAY_EQ(expected_odd, out16.data(), kHashBytes);
+    const HashBytes out_wide =
+        HashWith<kStripes, CappedTag<uint8_t, 16 * kStripes> >(
+            lemac_key, nonce, in.data(), kOddBulkSize);
+    HWY_ASSERT_ARRAY_EQ(expected_odd, out_wide.data(), kHashBytes);
+    reused.Reset(lemac_key);
+    LeMacUpdate(reused, in.data(), 32 * State::kStepBytes);
+    uint8_t actual_odd[kHashBytes];
+    LeMacFinalize(lemac_key, reused, in.data() + 32 * State::kStepBytes,
+                  kOddBulkSize - 32 * State::kStepBytes, nonce, actual_odd);
+    HWY_ASSERT_ARRAY_EQ(expected_odd, actual_odd, kHashBytes);
+  }
+
+  for (size_t tail :
+       {size_t{0}, size_t{1}, State::kStepBytes + 1, size_t{300}}) {
     const size_t size = kBlocks * kPassBytes + tail;
     uint8_t expected[kHashBytes];
     LeMacHash(lemac_key, nonce, in.data(), size, expected);
@@ -413,11 +435,12 @@ void CheckUpdate() {
     // LeMacUpdate accepts arbitrary sizes (buffered in the state), and copies
     // of the key and state resume from that point. The suffix passed to
     // LeMacFinalize covers all cases of buffered plus new bytes: less than, or
-    // at least, one unit of kMinUpdateBytes.
+    // at least, one unit of kMinUpdateBytes, as well as odd bulk finalize.
     for (size_t split : {size_t{1}, size_t{63}, State::kMinUpdateBytes - 1,
                          State::kMinUpdateBytes, State::kMinUpdateBytes + 7}) {
-      for (size_t suffix : {size_t{0}, size_t{1}, State::kMinUpdateBytes - 2,
-                            State::kMinUpdateBytes + 5, size_t{1000}}) {
+      for (size_t suffix :
+           {size_t{0}, size_t{1}, State::kMinUpdateBytes - 2,
+            State::kMinUpdateBytes + 5, size_t{1000}, kOddBulkSize}) {
         if (split + suffix > size) continue;
         reused.Reset(lemac_key);
         LeMacUpdate(reused, in.data(), split);

@@ -7288,15 +7288,7 @@ HWY_API V MaskedMulComplexOr(V no, M mask, V a, V b) {
 
 // Static dispatch with -march=armv8-a+sve2+aes, or dynamic dispatch WITHOUT a
 // baseline, in which case we check for AES support at runtime.
-#if defined(__ARM_FEATURE_SVE2_AES) || \
-    (HWY_SVE_HAVE_2 && HWY_HAVE_RUNTIME_DISPATCH && HWY_BASELINE_SVE2 == 0)
-
-// Per-target flag to prevent generic_ops-inl.h from defining AESRound.
-#ifdef HWY_NATIVE_AES
-#undef HWY_NATIVE_AES
-#else
-#define HWY_NATIVE_AES
-#endif
+#if HWY_NATIVE_AES
 
 HWY_API svuint8_t AESRound(svuint8_t state, svuint8_t round_key) {
   // It is not clear whether E and MC fuse like they did on NEON.
@@ -7340,7 +7332,7 @@ HWY_API svuint64_t CLMulUpper(const svuint64_t a, const svuint64_t b) {
   return svpmullt_pair(a, b);
 }
 
-#endif  // __ARM_FEATURE_SVE2_AES
+#endif  // HWY_NATIVE_AES
 
 // ------------------------------ Lt128
 

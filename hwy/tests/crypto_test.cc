@@ -30,6 +30,10 @@ namespace {
 
 #define HWY_PRINT_CLMUL_GOLDEN 0
 
+#ifndef HWY_NATIVE_AES
+#error "Bug in set_macros-inl.h, did not set HWY_NATIVE_AES"
+#endif
+
 #if HWY_TARGET != HWY_SCALAR
 
 class TestAES {

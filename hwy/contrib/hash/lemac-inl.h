@@ -220,14 +220,32 @@ HWY_INLINE void LeMacStep(const V m0, const V m1, const V m2, const V m3, V& s0,
   rr = m2;
 }
 
-// Whether vectors of `D` might hold fewer than all stripes, in which case we
-// make one pass per group of stripes. This is the case on x86 without VAES,
-// Arm and RVV. For scalable vectors, which might also hold all stripes,
-// multiple passes are still correct, and only slightly more expensive.
+// Whether a single pass can hold both 16-byte stripes in vector registers
+// simultaneously (26 state vectors + scratch), requiring 32 vector registers
+// usable by native AES instructions. Exclude AVX3 because its AES is encoded
+// via VEX (16 regs); the EVEX-encoded (32 regs) VAESENC requires AVX3_DL.
+#if HWY_REGISTERS >= 32 && HWY_NATIVE_AES && HWY_TARGET != HWY_AVX3
+constexpr bool kLeMacHasDualStripeTarget = true;
+#else
+constexpr bool kLeMacHasDualStripeTarget = false;
+#endif
+
+template <class D, size_t kStripes>
+constexpr bool LeMacDualStripe() {
+  return kLeMacHasDualStripeTarget && kStripes == 2 &&
+         HWY_MAX_LANES_D(D) == LeMac::kBlockBytes &&
+         HWY_MIN_BYTES >= LeMac::kBlockBytes;
+}
+
+// Whether vectors of `D` might hold fewer than all stripes and we cannot keep
+// both stripes in registers simultaneously, in which case we make one pass per
+// group of stripes. This is the case on x86 without VAES, 16-register targets,
+// targets with emulated AES, and generic scalable vectors.
 template <class D, size_t kStripes>
 constexpr bool LeMacMultiPass() {
-  return HWY_MAX_LANES_D(D) < LeMacState<kStripes>::kVecBytes ||
-         HWY_MIN_BYTES < LeMacState<kStripes>::kVecBytes;
+  return !LeMacDualStripe<D, kStripes>() &&
+         (HWY_MAX_LANES_D(D) < LeMacState<kStripes>::kVecBytes ||
+          HWY_MIN_BYTES < LeMacState<kStripes>::kVecBytes);
 }
 
 // kUpdateAndCopy is as kUpdate, but also copies the input to another buffer.
@@ -453,11 +471,225 @@ HWY_NOINLINE void LeMacCallPass(D d, size_t i, const LeMacState<kStripes>& in,
   LeMacPassAt<kPass>(d, i, in, bytes, num_steps, last, key, out, sums, copy);
 }
 
-// See LeMacPassAt. If vectors hold fewer than all stripes, makes one pass per
-// group of stripes, which is possible because they are independent. For
-// kUpdateAndCopy, the first pass copies all stripes and the others read the
-// copy, which is then in L1.
-template <LeMacPass kPass, class D, size_t kStripes, class Key>
+// Loads one 16-byte block from `from` and stores the same register to `to`,
+// ensuring `from` is read once (see Opaque). Used by LeMacPassDualAt for
+// kUpdateAndCopy.
+template <class D>
+HWY_INLINE VFromD<D> LeMacLoadAndCopyOne(D d, const uint8_t* HWY_RESTRICT from,
+                                         uint8_t* HWY_RESTRICT to) {
+  VFromD<D> v = LoadU(d, from);
+  v = Opaque(v);
+  StoreU(v, d, to);
+  return v;
+}
+
+// Single-pass dual-stripe absorption for kStripes == 2 on 32-register 128-bit
+// native-AES targets (see LeMacDualStripe): holds both stripes (26 state
+// vectors) in registers simultaneously, avoiding a second pass over memory and
+// doubling independent AES chains. Used for kUpdate and kUpdateAndCopy;
+// kFinalize uses this for bulk step pairs and delegates the tail + sum hash to
+// the single-stripe LeMacCallPass so the 10-round LeMacOriginal sum hash never
+// spills.
+template <LeMacPass kPass, class D>
+HWY_INLINE void LeMacPassDualAt(D d, const LeMacState<2>& in,
+                                const uint8_t* HWY_RESTRICT bytes,
+                                size_t num_steps, LeMacState<2>* out,
+                                uint8_t* HWY_RESTRICT copy) {
+  static_assert(kPass != LeMacPass::kFinalize,
+                "kFinalize is handled by LeMacCallPass after bulk pairs");
+  using V = VFromD<D>;
+  constexpr size_t kB = LeMac::kBlockBytes;
+  constexpr size_t kVecBytes = LeMacState<2>::kVecBytes;
+  constexpr size_t kStepBytes = LeMacState<2>::kStepBytes;
+  HWY_DASSERT(Lanes(d) == kB);
+  HWY_DASSERT((num_steps & 1) == 0);
+  V s0a = LoadU(d, in.state[0]);
+  V s1a = LoadU(d, in.state[1]);
+  V s2a = LoadU(d, in.state[2]);
+  V s3a = LoadU(d, in.state[3]);
+  V s4a = LoadU(d, in.state[4]);
+  V s5a = LoadU(d, in.state[5]);
+  V s6a = LoadU(d, in.state[6]);
+  V s7a = LoadU(d, in.state[7]);
+  V s8a = LoadU(d, in.state[8]);
+  V rra = LoadU(d, in.delay[0]);
+  V r0a = LoadU(d, in.delay[1]);
+  V r1a = LoadU(d, in.delay[2]);
+  V r2a = LoadU(d, in.delay[3]);
+
+  V s0b = LoadU(d, in.state[0] + kB);
+  V s1b = LoadU(d, in.state[1] + kB);
+  V s2b = LoadU(d, in.state[2] + kB);
+  V s3b = LoadU(d, in.state[3] + kB);
+  V s4b = LoadU(d, in.state[4] + kB);
+  V s5b = LoadU(d, in.state[5] + kB);
+  V s6b = LoadU(d, in.state[6] + kB);
+  V s7b = LoadU(d, in.state[7] + kB);
+  V s8b = LoadU(d, in.state[8] + kB);
+  V rrb = LoadU(d, in.delay[0] + kB);
+  V r0b = LoadU(d, in.delay[1] + kB);
+  V r1b = LoadU(d, in.delay[2] + kB);
+  V r2b = LoadU(d, in.delay[3] + kB);
+
+  // Two steps per stripe per iteration so the compiler can fold step 0's XORs
+  // into step 1's AESE instructions. Opaque(s0a) splits scheduling between the
+  // two stripes so their temporary keys do not overlap and blow past 32 vector
+  // registers (emits zero instructions, so the CPU still overlaps both stripes
+  // out-of-order).
+  size_t step = 0;
+  HWY_IF_CONSTEXPR(kPass == LeMacPass::kUpdateAndCopy) {
+    for (; step + 2 <= num_steps; step += 2) {
+      const uint8_t* HWY_RESTRICT pos = bytes + step * kStepBytes;
+      uint8_t* HWY_RESTRICT to = copy + step * kStepBytes;
+      LeMacStep(LeMacLoadAndCopyOne(d, pos, to),
+                LeMacLoadAndCopyOne(d, pos + kVecBytes, to + kVecBytes),
+                LeMacLoadAndCopyOne(d, pos + 2 * kVecBytes, to + 2 * kVecBytes),
+                LeMacLoadAndCopyOne(d, pos + 3 * kVecBytes, to + 3 * kVecBytes),
+                s0a, s1a, s2a, s3a, s4a, s5a, s6a, s7a, s8a, rra, r0a, r1a,
+                r2a);
+      LeMacStep(LeMacLoadAndCopyOne(d, pos + kStepBytes, to + kStepBytes),
+                LeMacLoadAndCopyOne(d, pos + kStepBytes + kVecBytes,
+                                    to + kStepBytes + kVecBytes),
+                LeMacLoadAndCopyOne(d, pos + kStepBytes + 2 * kVecBytes,
+                                    to + kStepBytes + 2 * kVecBytes),
+                LeMacLoadAndCopyOne(d, pos + kStepBytes + 3 * kVecBytes,
+                                    to + kStepBytes + 3 * kVecBytes),
+                s0a, s1a, s2a, s3a, s4a, s5a, s6a, s7a, s8a, rra, r0a, r1a,
+                r2a);
+      const uint8_t* HWY_RESTRICT pos_b = pos + kB;
+      uint8_t* HWY_RESTRICT to_b = to + kB;
+      s0a = Opaque(s0a);
+      LeMacStep(
+          LeMacLoadAndCopyOne(d, pos_b, to_b),
+          LeMacLoadAndCopyOne(d, pos_b + kVecBytes, to_b + kVecBytes),
+          LeMacLoadAndCopyOne(d, pos_b + 2 * kVecBytes, to_b + 2 * kVecBytes),
+          LeMacLoadAndCopyOne(d, pos_b + 3 * kVecBytes, to_b + 3 * kVecBytes),
+          s0b, s1b, s2b, s3b, s4b, s5b, s6b, s7b, s8b, rrb, r0b, r1b, r2b);
+      LeMacStep(LeMacLoadAndCopyOne(d, pos_b + kStepBytes, to_b + kStepBytes),
+                LeMacLoadAndCopyOne(d, pos_b + kStepBytes + kVecBytes,
+                                    to_b + kStepBytes + kVecBytes),
+                LeMacLoadAndCopyOne(d, pos_b + kStepBytes + 2 * kVecBytes,
+                                    to_b + kStepBytes + 2 * kVecBytes),
+                LeMacLoadAndCopyOne(d, pos_b + kStepBytes + 3 * kVecBytes,
+                                    to_b + kStepBytes + 3 * kVecBytes),
+                s0b, s1b, s2b, s3b, s4b, s5b, s6b, s7b, s8b, rrb, r0b, r1b,
+                r2b);
+    }
+  }
+  HWY_IF_CONSTEXPR(kPass != LeMacPass::kUpdateAndCopy) {
+    (void)copy;
+    for (; step + 2 <= num_steps; step += 2) {
+      const uint8_t* HWY_RESTRICT pos = bytes + step * kStepBytes;
+      LeMacStep(LoadU(d, pos), LoadU(d, pos + kVecBytes),
+                LoadU(d, pos + 2 * kVecBytes), LoadU(d, pos + 3 * kVecBytes),
+                s0a, s1a, s2a, s3a, s4a, s5a, s6a, s7a, s8a, rra, r0a, r1a,
+                r2a);
+      LeMacStep(LoadU(d, pos + kStepBytes),
+                LoadU(d, pos + kStepBytes + kVecBytes),
+                LoadU(d, pos + kStepBytes + 2 * kVecBytes),
+                LoadU(d, pos + kStepBytes + 3 * kVecBytes), s0a, s1a, s2a, s3a,
+                s4a, s5a, s6a, s7a, s8a, rra, r0a, r1a, r2a);
+      const uint8_t* HWY_RESTRICT pos_b = pos + kB;
+      s0a = Opaque(s0a);
+      LeMacStep(LoadU(d, pos_b), LoadU(d, pos_b + kVecBytes),
+                LoadU(d, pos_b + 2 * kVecBytes),
+                LoadU(d, pos_b + 3 * kVecBytes), s0b, s1b, s2b, s3b, s4b, s5b,
+                s6b, s7b, s8b, rrb, r0b, r1b, r2b);
+      LeMacStep(LoadU(d, pos_b + kStepBytes),
+                LoadU(d, pos_b + kStepBytes + kVecBytes),
+                LoadU(d, pos_b + kStepBytes + 2 * kVecBytes),
+                LoadU(d, pos_b + kStepBytes + 3 * kVecBytes), s0b, s1b, s2b,
+                s3b, s4b, s5b, s6b, s7b, s8b, rrb, r0b, r1b, r2b);
+    }
+  }
+  StoreU(s0a, d, out->state[0]);
+  StoreU(s0b, d, out->state[0] + kB);
+  StoreU(s1a, d, out->state[1]);
+  StoreU(s1b, d, out->state[1] + kB);
+  StoreU(s2a, d, out->state[2]);
+  StoreU(s2b, d, out->state[2] + kB);
+  StoreU(s3a, d, out->state[3]);
+  StoreU(s3b, d, out->state[3] + kB);
+  StoreU(s4a, d, out->state[4]);
+  StoreU(s4b, d, out->state[4] + kB);
+  StoreU(s5a, d, out->state[5]);
+  StoreU(s5b, d, out->state[5] + kB);
+  StoreU(s6a, d, out->state[6]);
+  StoreU(s6b, d, out->state[6] + kB);
+  StoreU(s7a, d, out->state[7]);
+  StoreU(s7b, d, out->state[7] + kB);
+  StoreU(s8a, d, out->state[8]);
+  StoreU(s8b, d, out->state[8] + kB);
+  StoreU(rra, d, out->delay[0]);
+  StoreU(rrb, d, out->delay[0] + kB);
+  StoreU(r0a, d, out->delay[1]);
+  StoreU(r0b, d, out->delay[1] + kB);
+  StoreU(r1a, d, out->delay[2]);
+  StoreU(r1b, d, out->delay[2] + kB);
+  StoreU(r2a, d, out->delay[3]);
+  StoreU(r2b, d, out->delay[3] + kB);
+}
+
+template <LeMacPass kPass, class D>
+HWY_NOINLINE void LeMacCallPassDual(D d, const LeMacState<2>& in,
+                                    const uint8_t* HWY_RESTRICT bytes,
+                                    size_t num_steps, LeMacState<2>* out,
+                                    uint8_t* HWY_RESTRICT copy) {
+  LeMacPassDualAt<kPass>(d, in, bytes, num_steps, out, copy);
+}
+
+// See LeMacPassAt / LeMacPassDualAt. If vectors hold fewer than all stripes,
+// either holds both stripes simultaneously in 32 registers (LeMacDualStripe)
+// or makes one pass per group of stripes, which is possible because they are
+// independent. For kUpdateAndCopy with multiple passes, the first pass copies
+// all stripes and the others read the copy, which is then in L1.
+template <LeMacPass kPass, class D, size_t kStripes, class Key,
+          hwy::EnableIf<LeMacDualStripe<D, kStripes>()>* = nullptr>
+HWY_INLINE void LeMacAbsorb(D d, const LeMacState<kStripes>& in,
+                            const uint8_t* HWY_RESTRICT bytes, size_t num_steps,
+                            const uint8_t* HWY_RESTRICT last, const Key* key,
+                            LeMacState<kStripes>* out,
+                            uint8_t* HWY_RESTRICT sums,
+                            uint8_t* HWY_RESTRICT copy) {
+  static_assert(IsSame<TFromD<D>, uint8_t>(), "D must be for uint8_t");
+  static_assert(kStripes == 2, "Dual stripe requires kStripes == 2");
+  HWY_DASSERT(Lanes(d) == LeMac::kBlockBytes);
+  HWY_IF_CONSTEXPR(kPass != LeMacPass::kFinalize) {
+    (void)last;
+    (void)key;
+    (void)sums;
+    constexpr LeMacPass kDualPass = kPass == LeMacPass::kUpdateAndCopy
+                                        ? LeMacPass::kUpdateAndCopy
+                                        : LeMacPass::kUpdate;
+    LeMacCallPassDual<kDualPass>(d, in, bytes, num_steps, out, copy);
+  }
+  HWY_IF_CONSTEXPR(kPass == LeMacPass::kFinalize) {
+    (void)out;
+    (void)copy;
+    constexpr size_t kStepBytes = LeMacState<2>::kStepBytes;
+    // Below 4 KiB (32 steps), both passes hit in L1 and running directly in
+    // LeMacCallPass avoids saving/reloading the intermediate state `tmp`.
+    constexpr size_t kMinDualFinalizeSteps = 32;
+    const size_t even = num_steps & ~size_t{1};
+    const LeMacState<2>* fin_in = &in;
+    LeMacState<2> tmp;
+    if (even >= kMinDualFinalizeSteps) {
+      LeMacCallPassDual<LeMacPass::kUpdate>(d, in, bytes, even, &tmp, nullptr);
+      fin_in = &tmp;
+      bytes += even * kStepBytes;
+      num_steps -= even;
+    }
+    LeMacState<2>* no_out = nullptr;
+    LeMacCallPass<LeMacPass::kFinalize>(d, 0, *fin_in, bytes, num_steps, last,
+                                        key, no_out, sums, nullptr);
+    LeMacCallPass<LeMacPass::kFinalize>(d, LeMac::kBlockBytes, *fin_in, bytes,
+                                        num_steps, last, key, no_out, sums,
+                                        nullptr);
+  }
+}
+
+template <LeMacPass kPass, class D, size_t kStripes, class Key,
+          hwy::EnableIf<!LeMacDualStripe<D, kStripes>()>* = nullptr>
 HWY_INLINE void LeMacAbsorb(D d, const LeMacState<kStripes>& in,
                             const uint8_t* HWY_RESTRICT bytes, size_t num_steps,
                             const uint8_t* HWY_RESTRICT last, const Key* key,

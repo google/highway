@@ -5106,14 +5106,7 @@ HWY_API Mask128<T, N> IsFinite(Vec128<T, N> v) {
 
 // ================================================== CRYPTO
 
-#if !HWY_S390X_HAVE_Z14 && !defined(HWY_DISABLE_PPC8_CRYPTO)
-
-// Per-target flag to prevent generic_ops-inl.h from defining AESRound.
-#ifdef HWY_NATIVE_AES
-#undef HWY_NATIVE_AES
-#else
-#define HWY_NATIVE_AES
-#endif
+#if HWY_NATIVE_AES
 
 namespace detail {
 #if HWY_COMPILER_CLANG && HWY_COMPILER_CLANG < 1600
@@ -5265,7 +5258,7 @@ HWY_API Vec128<uint64_t, N> CLMulUpper(Vec128<uint64_t, N> a,
 #endif
 }
 
-#endif  // !defined(HWY_DISABLE_PPC8_CRYPTO)
+#endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
 

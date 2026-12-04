@@ -4565,15 +4565,7 @@ HWY_INLINE V InvSubBytes(V state) {
 
 #endif  // HWY_TARGET != HWY_SCALAR
 
-#if (defined(HWY_NATIVE_AES) == defined(HWY_TARGET_TOGGLE))
-#ifdef HWY_NATIVE_AES
-#undef HWY_NATIVE_AES
-#else
-#define HWY_NATIVE_AES
-#endif
-
-// (Must come after HWY_TARGET_TOGGLE, else we don't reset it for scalar)
-#if HWY_TARGET != HWY_SCALAR || HWY_IDE
+#if !HWY_NATIVE_AES && (HWY_TARGET != HWY_SCALAR || HWY_IDE)
 
 namespace detail {
 
@@ -4768,8 +4760,7 @@ HWY_API V CLMulUpper(V a, V b) {
   return Or(Or(And(m0, k1), And(m1, k2)), Or(And(m2, k4), And(m3, k8)));
 }
 
-#endif  // HWY_NATIVE_AES
-#endif  // HWY_TARGET != HWY_SCALAR
+#endif  // !HWY_NATIVE_AES && (HWY_TARGET != HWY_SCALAR || HWY_IDE)
 
 // ------------------------------ PopulationCount
 

@@ -9031,7 +9031,7 @@ HWY_API VFromD<D> PromoteTo(D df32, Vec128<bfloat16_t> v) {
 
 // ================================================== CRYPTO
 
-#if !defined(HWY_DISABLE_PCLMUL_AES)
+#if HWY_NATIVE_AES
 
 HWY_API Vec256<uint8_t> AESRound(Vec256<uint8_t> state,
                                  Vec256<uint8_t> round_key) {
@@ -9144,7 +9144,7 @@ HWY_API Vec256<uint64_t> CLMulUpper(Vec256<uint64_t> a, Vec256<uint64_t> b) {
 #endif
 }
 
-#endif  // HWY_DISABLE_PCLMUL_AES
+#endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
 

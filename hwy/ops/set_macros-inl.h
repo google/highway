@@ -47,6 +47,7 @@
 #undef HWY_NATIVE_FMA
 #undef HWY_NATIVE_DOT_BF16
 #undef HWY_NATIVE_MASK
+#undef HWY_NATIVE_AES
 #undef HWY_NATIVE_INTERLEAVE_WHOLE
 #undef HWY_NATIVE_MULADD52
 #undef HWY_NATIVE_STORE_N
@@ -141,7 +142,7 @@
 #endif
 
 // Target-specific number of architectural vector registers available.
-#if !HWY_ARCH_X86 || (HWY_TARGET <= HWY_AVX3)
+#if (!HWY_ARCH_X86 && !HWY_ARCH_ARM_V7) || (HWY_TARGET <= HWY_AVX3)
 #define HWY_REGISTERS 32
 #else
 #define HWY_REGISTERS 16
@@ -329,6 +330,7 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0  // a few actually are
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 0
 #define HWY_NATIVE_MUL64 0
 
@@ -350,6 +352,7 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0  // a few actually are
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 0
 #define HWY_NATIVE_MUL64 0
 
@@ -372,6 +375,11 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0  // a few actually are
+#ifdef HWY_DISABLE_PCLMUL_AES
+#define HWY_NATIVE_AES 0
+#else
+#define HWY_NATIVE_AES 1
+#endif
 #define HWY_NATIVE_STORE_N 0
 #define HWY_NATIVE_MUL64 0
 
@@ -401,6 +409,11 @@
 #endif
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0  // a few actually are
+#ifdef HWY_DISABLE_PCLMUL_AES
+#define HWY_NATIVE_AES 0
+#else
+#define HWY_NATIVE_AES 1
+#endif
 
 #define HWY_TARGET_STR HWY_TARGET_STR_AVX2
 
@@ -430,6 +443,11 @@
 #define HWY_NATIVE_DOT_BF16 0
 #endif
 #define HWY_NATIVE_MASK 1
+#ifdef HWY_DISABLE_PCLMUL_AES
+#define HWY_NATIVE_AES 0
+#else
+#define HWY_NATIVE_AES 1
+#endif
 #define HWY_NATIVE_STORE_N 1
 #define HWY_NATIVE_MUL64 0
 #undef HWY_NATIVE_GET_MANTISSA
@@ -492,6 +510,11 @@
 #define HWY_NATIVE_FMA 1
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#ifdef HWY_DISABLE_PPC8_CRYPTO
+#define HWY_NATIVE_AES 0
+#else
+#define HWY_NATIVE_AES 1
+#endif
 
 #if (HWY_ARCH_PPC_64 && HWY_TARGET <= HWY_PPC9 &&          \
      (defined(_ARCH_PWR9) || defined(__POWER9_VECTOR__) || \
@@ -543,6 +566,7 @@
 #define HWY_NATIVE_FMA 1
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 1
 #define HWY_NATIVE_MUL64 0
 
@@ -640,6 +664,11 @@
 #endif
 
 #define HWY_NATIVE_MASK 0
+#if HWY_TARGET != HWY_NEON_WITHOUT_AES
+#define HWY_NATIVE_AES 1
+#else
+#define HWY_NATIVE_AES 0
+#endif
 
 #if HWY_TARGET == HWY_NEON_WITHOUT_AES
 #define HWY_NAMESPACE N_NEON_WITHOUT_AES
@@ -748,6 +777,13 @@
 #define HWY_NATIVE_PER_BLOCK_2X2_MATMUL_BF16 0
 #endif
 #define HWY_NATIVE_MASK 1
+#if defined(__ARM_FEATURE_SVE2_AES) ||                         \
+    ((HWY_TARGET == HWY_SVE2 || HWY_TARGET == HWY_SVE2_128) && \
+     HWY_HAVE_RUNTIME_DISPATCH && HWY_BASELINE_SVE2 == 0)
+#define HWY_NATIVE_AES 1
+#else
+#define HWY_NATIVE_AES 0
+#endif
 
 #if HWY_TARGET == HWY_SVE2
 #define HWY_NAMESPACE N_SVE2
@@ -819,6 +855,7 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 0
 #define HWY_NATIVE_MUL64 0
 
@@ -842,6 +879,7 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 0
 #define HWY_NATIVE_MUL64 0
 
@@ -873,6 +911,7 @@
 #define HWY_NATIVE_FMA 1
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 1
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 1
 #define HWY_NATIVE_MUL64 1
 
@@ -919,6 +958,7 @@
 #define HWY_NATIVE_FMA 1
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 0
 #define HWY_NATIVE_MUL64 1
 
@@ -946,6 +986,7 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 1
 #define HWY_NATIVE_MUL64 1
 
@@ -971,6 +1012,7 @@
 #define HWY_NATIVE_FMA 0
 #define HWY_NATIVE_DOT_BF16 0
 #define HWY_NATIVE_MASK 0
+#define HWY_NATIVE_AES 0
 #define HWY_NATIVE_STORE_N 1
 #define HWY_NATIVE_MUL64 1
 

@@ -8276,7 +8276,7 @@ static HWY_INLINE VFromD<DI> DemoteToNearestIntInRange(DI /* tag */,
 
 // ================================================== CRYPTO
 
-#if !defined(HWY_DISABLE_PCLMUL_AES)
+#if HWY_NATIVE_AES
 
 HWY_API Vec512<uint8_t> AESRound(Vec512<uint8_t> state,
                                  Vec512<uint8_t> round_key) {
@@ -8383,7 +8383,7 @@ HWY_API Vec512<uint64_t> CLMulUpper(Vec512<uint64_t> va, Vec512<uint64_t> vb) {
 #endif
 }
 
-#endif  // HWY_DISABLE_PCLMUL_AES
+#endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
 

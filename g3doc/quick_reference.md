@@ -3177,6 +3177,10 @@ supported for the `HWY_SCALAR` target.
     or merge-)masking. If so, such masking is zero-cost, otherwise they
     typically involve an extra AND operation.
 
+*   `HWY_NATIVE_AES` expands to 1 if `AESRound` etc. and
+    `CLMulLower`/`CLMulUpper` use native crypto instructions rather than
+    emulation. In both cases, they are constant-time (data-independent).
+
 *   `HWY_NATIVE_DOT_BF16` expands to 1 if `ReorderWidenMulAccumulate` uses a
     native instruction rather than masking and f32 `MulAdd`.
 
