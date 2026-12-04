@@ -2774,6 +2774,86 @@ HWY_API void StoreInterleaved4(VFromD<D> v0, VFromD<D> v1, VFromD<D> v2,
 #endif  // HWY_GENERIC_IF_EMULATED_D
 #endif  // HWY_NATIVE_LOAD_STORE_SPECIAL_FLOAT_INTERLEAVED
 
+// ------------------------------ LoadnPair / StorePair
+
+#if !HWY_HAVE_SCALABLE
+
+template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8)),
+          HWY_IF_LANES_LE_D(D, 2)>
+HWY_API VFromD<D> LoadnPair(D d, const TFromD<D>* HWY_RESTRICT p,
+                            ptrdiff_t /*stride*/) {
+  return LoadU(d, p);
+}
+
+template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8)),
+          HWY_IF_LANES_GT_D(D, 2)>
+HWY_API VFromD<D> LoadnPair(D d, const TFromD<D>* HWY_RESTRICT p,
+                            ptrdiff_t stride) {
+  const Half<D> dh;
+  const ptrdiff_t half_pairs = static_cast<ptrdiff_t>(Lanes(dh) / 2);
+  return Combine(d, LoadnPair(dh, p + half_pairs * stride, stride),
+                 LoadnPair(dh, p, stride));
+}
+
+template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8)),
+          HWY_IF_LANES_LE_D(D, 2)>
+HWY_API void StorePair(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p,
+                       ptrdiff_t /*stride*/) {
+  StoreU(v, d, p);
+}
+
+template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8)),
+          HWY_IF_LANES_GT_D(D, 2)>
+HWY_API void StorePair(VFromD<D> v, D /*d*/, TFromD<D>* HWY_RESTRICT p,
+                       ptrdiff_t stride) {
+  const Half<D> dh;
+  const ptrdiff_t half_pairs = static_cast<ptrdiff_t>(Lanes(dh) / 2);
+  // Preserve logical lane order when the destination pairs overlap.
+  StorePair(LowerHalf(dh, v), dh, p, stride);
+  StorePair(UpperHalf(dh, v), dh, p + half_pairs * stride, stride);
+}
+
+#else  // HWY_HAVE_SCALABLE
+
+// The active lane count can be smaller than MaxLanes(d), even for descriptors
+// with more than one maximum lane. Do not recurse through Half<D>, which can
+// also exceed the minimum kPow2 for fractional descriptors.
+template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8)),
+          typename T = TFromD<D>>
+HWY_API VFromD<D> LoadnPair(D d, const T* HWY_RESTRICT p, ptrdiff_t stride) {
+  const size_t N = Lanes(d);
+  if (N == 1) return LoadU(d, p);
+
+  const FixedTag<T, 2> d2;
+  HWY_ALIGN T lanes[MaxLanes(d)];
+  for (size_t i = 0; i < N; i += 2) {
+    StoreU(LoadU(d2, p), d2, lanes + i);
+    // The unused pointer beyond the last pair need not be a valid address.
+    if (i + 2 < N) p += stride;
+  }
+  return LoadU(d, lanes);
+}
+
+template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8)),
+          typename T = TFromD<D>>
+HWY_API void StorePair(VFromD<D> v, D d, T* HWY_RESTRICT p, ptrdiff_t stride) {
+  const size_t N = Lanes(d);
+  if (N == 1) {
+    StoreU(v, d, p);
+    return;
+  }
+
+  const FixedTag<T, 2> d2;
+  HWY_ALIGN T lanes[MaxLanes(d)];
+  StoreU(v, d, lanes);
+  for (size_t i = 0; i < N; i += 2) {
+    StoreU(LoadU(d2, lanes + i), d2, p);
+    if (i + 2 < N) p += stride;
+  }
+}
+
+#endif  // HWY_HAVE_SCALABLE
+
 // ------------------------------ LoadN
 
 #if (defined(HWY_NATIVE_LOAD_N) == defined(HWY_TARGET_TOGGLE))
