@@ -645,8 +645,19 @@ set_target_properties(hwy PROPERTIES
   LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version)
 # For GCC __atomic_store_8, see #887
 target_link_libraries(hwy PRIVATE ${ATOMICS_LIBRARIES})
-# not supported by MSVC/Clang, safe to skip (we use DLLEXPORT annotations)
-if(UNIX AND NOT APPLE)
+# Version scripts are not supported by MSVC/Clang, Apple ld, or illumos/Solaris
+# link-editor, and are safe to skip (we use DLLEXPORT annotations).
+set(HWY_USE_VERSION_SCRIPT FALSE)
+if(UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "SunOS")
+  include(CheckLinkerFlag OPTIONAL RESULT_VARIABLE CHECK_LINKER_FLAG_SUPPORTED)
+  if(CHECK_LINKER_FLAG_SUPPORTED)
+    check_linker_flag(CXX "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version" HWY_USE_VERSION_SCRIPT)
+  else()
+    set(HWY_USE_VERSION_SCRIPT TRUE)
+  endif()
+endif()
+
+if(HWY_USE_VERSION_SCRIPT)
   set_property(TARGET hwy APPEND_STRING PROPERTY
     LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version")
 endif()
@@ -668,8 +679,8 @@ if (NOT HWY_CXX_STD_TGT_COMPILE_FEATURE STREQUAL "cxx_std_14")
 endif()
 set_target_properties(hwy_io PROPERTIES
   LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version)
-# not supported by MSVC/Clang, safe to skip (we use DLLEXPORT annotations)
-if(UNIX AND NOT APPLE)
+# not supported by MSVC/Clang, Apple ld, or illumos/Solaris; safe to skip (we use DLLEXPORT annotations)
+if(HWY_USE_VERSION_SCRIPT)
   set_property(TARGET hwy_io APPEND_STRING PROPERTY
     LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version")
 endif()
@@ -700,8 +711,8 @@ if (WIN32 AND NOT MSVC AND NOT HWY_DISABLE_FUTEX)
 target_link_libraries(hwy_contrib PUBLIC synchronization)
 endif()
 
-# not supported by MSVC/Clang, safe to skip (we use DLLEXPORT annotations)
-if(UNIX AND NOT APPLE)
+# not supported by MSVC/Clang, Apple ld, or illumos/Solaris; safe to skip (we use DLLEXPORT annotations)
+if(HWY_USE_VERSION_SCRIPT)
   set_property(TARGET hwy_contrib APPEND_STRING PROPERTY
     LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version")
 endif()
@@ -722,8 +733,8 @@ if (NOT HWY_CXX_STD_TGT_COMPILE_FEATURE STREQUAL "cxx_std_14")
 endif()
 set_target_properties(hwy_test PROPERTIES
   LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version)
-# not supported by MSVC/Clang, safe to skip (we use DLLEXPORT annotations)
-if(UNIX AND NOT APPLE)
+# not supported by MSVC/Clang, Apple ld, or illumos/Solaris; safe to skip (we use DLLEXPORT annotations)
+if(HWY_USE_VERSION_SCRIPT)
   set_property(TARGET hwy_test APPEND_STRING PROPERTY
     LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/hwy/hwy.version")
 endif()
