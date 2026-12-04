@@ -72,6 +72,10 @@ static_assert(
     alignof(typename TreeEngine::const_iterator) ==
         alignof(typename hwy::BTreeSet<BTREE_KEY_T>::const_iterator),
     "TreeEngine::const_iterator must match BTreeSet::const_iterator alignment");
+static_assert(hwy::IsStandardLayout<typename TreeEngine::const_iterator>() &&
+                  hwy::IsStandardLayout<
+                      typename hwy::BTreeSet<BTREE_KEY_T>::const_iterator>(),
+              "BTreeSet const_iterator types must be standard layout");
 
 // The *Impl functions below wrap a short-lived engine adapter around the
 // BTreeSet's state and run the corresponding engine operation on it. Engine
@@ -153,8 +157,9 @@ std::pair<TreeLeaf*, size_t> SetInsertHintImpl(TreeState* state,
                                                size_t hint_slot,
                                                BTREE_KEY_T key) {
   TreeEngine tree(state);
-  auto it = tree.insert(
-      typename TreeEngine::const_iterator(hint_leaf, hint_slot), key);
+  auto hint = detail::BTreeIteratorAccess::MakeConstIterator(tree, hint_leaf,
+                                                             hint_slot);
+  auto it = tree.insert(hint, key);
   return {it.leaf(), it.slot()};
 }
 
@@ -166,7 +171,8 @@ void SetEraseImpl(TreeState* state, BTREE_KEY_T key, size_t* out_erased) {
 void SetEraseIterImpl(TreeState* state, const TreeLeaf* leaf, size_t slot,
                       TreeLeaf** out_leaf, size_t* out_slot) {
   TreeEngine tree(state);
-  auto it = tree.erase(typename TreeEngine::const_iterator(leaf, slot));
+  auto pos = detail::BTreeIteratorAccess::MakeConstIterator(tree, leaf, slot);
+  auto it = tree.erase(pos);
   *out_leaf = it.leaf();
   *out_slot = it.slot();
 }

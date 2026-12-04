@@ -118,10 +118,12 @@ struct ValueStorageTraits {
 //
 // Iterator invalidation: as with absl::btree_map, if an insertion or erasure
 // occurs (insert, insert_or_assign, emplace, operator[], erase, clear, Build,
-// swap, assignment), ALL outstanding iterators, pointers and references may be
-// invalidated, including end() and ValueT& obtained from operator[]/at/
-// FindValue. To continue iterating after a mutation, use the iterator returned
-// by insert() or erase(iterator):
+// move, swap, assignment), ALL outstanding iterators, pointers and references
+// may be invalidated, including end() and ValueT& obtained from operator[]/at/
+// FindValue. Note: invalidating iterators on swap is stricter than
+// absl::btree_map because Highway iterators bind to `&state_` for O(1)
+// cross-container validation. To continue iterating after a mutation, use the
+// iterator returned by insert() or erase(iterator):
 //   for (auto it = m.begin(); it != m.end();) {
 //     if (ShouldErase(it->second)) it = m.erase(it); else ++it;
 //   }
@@ -139,6 +141,7 @@ class HWY_ATTR_OWNER BTreeMap {
   using StorageValueT = typename ValueStorageTraits<ValueT>::Type;
   using StorageKeyT = typename KeyCodec<KeyT>::StorageKey;
   using LeafT = MapLeafNode<StorageKeyT, StorageValueT>;
+  using StateT = BTreeState<StorageKeyT, LeafT>;
   static constexpr StorageKeyT kSignMask = KeyCodec<KeyT>::kSignMask;
 
   static constexpr bool kIsMap = true;
@@ -229,13 +232,14 @@ class HWY_ATTR_OWNER BTreeMap {
     using pointer = MapConstArrowProxy;
 
     const_iterator() = default;
-    const_iterator(const LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
-                   const LeafT* last_leaf HWY_LIFETIME_BOUND = nullptr)
-        : leaf_(leaf), slot_(slot), last_leaf_(last_leaf) {}
 
     // Reinterprets the aligned StorageValueT* array in the leaf node as
     // const mapped_type* with zero copy overhead.
     auto operator*() const {
+      AssertValidGeneration();
+      HWY_DASSERT_M(
+          leaf_ != nullptr && slot_ < leaf_->NumKeys(),
+          "Attempting to dereference an invalid or end() BTree iterator");
       const auto* vals = reinterpret_cast<const mapped_type*>(leaf_->Values());
       return MapConstRef{KeyCodec<KeyT>::FromStorage(GetLeafKey(leaf_, slot_)),
                          vals[slot_]};
@@ -243,6 +247,7 @@ class HWY_ATTR_OWNER BTreeMap {
     auto operator->() const { return MapConstArrowProxy{operator*()}; }
 
     const_iterator& operator++() HWY_LIFETIME_BOUND {
+      AssertValidGeneration();
       if (HWY_UNLIKELY(leaf_ == nullptr)) return *this;
       slot_++;
       if (HWY_UNLIKELY(slot_ >= leaf_->NumKeys())) {
@@ -260,6 +265,7 @@ class HWY_ATTR_OWNER BTreeMap {
     }
 
     const_iterator& operator--() HWY_LIFETIME_BOUND {
+      AssertValidGeneration();
       if (HWY_UNLIKELY(leaf_ == nullptr)) {
         leaf_ = last_leaf_;
         slot_ = (leaf_ != nullptr) ? leaf_->NumKeys() - 1 : 0;
@@ -281,6 +287,16 @@ class HWY_ATTR_OWNER BTreeMap {
     }
 
     bool operator==(const const_iterator& other) const {
+#if HWY_BTREE_CHECK_ITERATORS
+      HWY_ASSERT_M(
+          owner_state_ == other.owner_state_,
+          "Comparing iterators from different or default-constructed BTrees");
+      if (owner_state_ != nullptr) {
+        HWY_ASSERT_M(generation_ == owner_state_->Generation() &&
+                         other.generation_ == owner_state_->Generation(),
+                     "Attempting to compare an invalidated BTree iterator");
+      }
+#endif
       if (leaf_ == nullptr && other.leaf_ == nullptr) return true;
       return leaf_ == other.leaf_ && slot_ == other.slot_;
     }
@@ -291,11 +307,48 @@ class HWY_ATTR_OWNER BTreeMap {
     const LeafT* node() const { return leaf_; }
     const LeafT* leaf() const { return leaf_; }
     size_t slot() const { return slot_; }
+#if HWY_BTREE_CHECK_ITERATORS
+    const StateT* owner_state() const { return owner_state_; }
+    size_t generation() const { return generation_; }
+#endif
 
    protected:
+    friend class BTreeMap;
+
+    const_iterator(const LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
+                   const LeafT* last_leaf HWY_LIFETIME_BOUND
+#if HWY_BTREE_CHECK_ITERATORS
+                   ,
+                   const StateT* owner_state HWY_LIFETIME_BOUND,
+                   size_t generation
+#endif
+                   )
+        : leaf_(leaf),
+          slot_(slot),
+          last_leaf_(last_leaf)
+#if HWY_BTREE_CHECK_ITERATORS
+          ,
+          owner_state_(owner_state),
+          generation_(generation)
+#endif
+    {
+    }
+
+    void AssertValidGeneration() const {
+#if HWY_BTREE_CHECK_ITERATORS
+      HWY_ASSERT_M(
+          owner_state_ != nullptr && owner_state_->Generation() == generation_,
+          "Attempting to use an invalidated BTree iterator");
+#endif
+    }
+
     const LeafT* leaf_ = nullptr;
     size_t slot_ = 0;
     const LeafT* last_leaf_ = nullptr;
+#if HWY_BTREE_CHECK_ITERATORS
+    const StateT* owner_state_ = nullptr;
+    size_t generation_ = 0;
+#endif
   };
 
   class HWY_ATTR_VIEW iterator : public const_iterator {
@@ -307,14 +360,15 @@ class HWY_ATTR_OWNER BTreeMap {
     using pointer = MapMutArrowProxy;
 
     iterator() = default;
-    iterator(LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
-             LeafT* last_leaf HWY_LIFETIME_BOUND = nullptr)
-        : const_iterator(leaf, slot, last_leaf) {}
 
     // Reinterprets the aligned StorageValueT* array in the leaf node as
     // mapped_type*, providing a mutable reference that allows in-place
     // mutation.
     auto operator*() const {
+      this->AssertValidGeneration();
+      HWY_DASSERT_M(
+          this->leaf_ != nullptr && this->slot_ < this->leaf_->NumKeys(),
+          "Attempting to dereference an invalid or end() BTree iterator");
       auto* vals = reinterpret_cast<mapped_type*>(
           const_cast<LeafT*>(this->leaf_)->Values());
       return MapMutRef{
@@ -345,12 +399,26 @@ class HWY_ATTR_OWNER BTreeMap {
       return tmp;
     }
 
-    operator const_iterator() const {
-      return const_iterator(this->leaf_, this->slot_, this->last_leaf_);
-    }
-
     LeafT* node() const { return const_cast<LeafT*>(this->leaf_); }
     LeafT* leaf() const { return const_cast<LeafT*>(this->leaf_); }
+
+   private:
+    friend class BTreeMap;
+
+    iterator(LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
+             LeafT* last_leaf HWY_LIFETIME_BOUND
+#if HWY_BTREE_CHECK_ITERATORS
+             ,
+             const StateT* owner_state HWY_LIFETIME_BOUND, size_t generation
+#endif
+             )
+        : const_iterator(leaf, slot, last_leaf
+#if HWY_BTREE_CHECK_ITERATORS
+                         ,
+                         owner_state, generation
+#endif
+          ) {
+    }
   };
 
   class HWY_ATTR_VIEW const_reverse_iterator {
@@ -482,17 +550,15 @@ class HWY_ATTR_OWNER BTreeMap {
   using const_pointer = typename const_iterator::pointer;
 
   iterator begin() HWY_LIFETIME_BOUND {
-    return iterator(state_.first_leaf_, 0, state_.last_leaf_);
+    return MakeIterator(state_.first_leaf_, 0);
   }
   const_iterator cbegin() const HWY_LIFETIME_BOUND { return begin(); }
   const_iterator begin() const HWY_LIFETIME_BOUND {
-    return const_iterator(state_.first_leaf_, 0, state_.last_leaf_);
+    return MakeConstIterator(state_.first_leaf_, 0);
   }
-  iterator end() HWY_LIFETIME_BOUND {
-    return iterator(nullptr, 0, state_.last_leaf_);
-  }
+  iterator end() HWY_LIFETIME_BOUND { return MakeIterator(nullptr, 0); }
   const_iterator end() const HWY_LIFETIME_BOUND {
-    return const_iterator(nullptr, 0, state_.last_leaf_);
+    return MakeConstIterator(nullptr, 0);
   }
   const_iterator cend() const HWY_LIFETIME_BOUND { return end(); }
 
@@ -533,7 +599,14 @@ class HWY_ATTR_OWNER BTreeMap {
   key_compare key_comp() const { return key_compare(); }
   allocator_type get_allocator() const { return allocator_type(); }
 
-  void swap(BTreeMap& other) noexcept { std::swap(state_, other.state_); }
+  void swap(BTreeMap& other) noexcept {
+    if (this == &other) return;
+    const size_t a_gen = state_.Generation();
+    const size_t b_gen = other.state_.Generation();
+    std::swap(state_, other.state_);
+    state_.SetGeneration(a_gen + 1);
+    other.state_.SetGeneration(b_gen + 1);
+  }
 
   // ---------------------------------------------------------------------------
   // Element Access
@@ -570,31 +643,28 @@ class HWY_ATTR_OWNER BTreeMap {
   // ---------------------------------------------------------------------------
   const_iterator lower_bound(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::LowerBound(&state_, KeyCodec<KeyT>::ToStorage(key));
-    return const_iterator(res.first, res.second, state_.last_leaf_);
+    return MakeConstIterator(res.first, res.second);
   }
   const_iterator upper_bound(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::UpperBound(&state_, KeyCodec<KeyT>::ToStorage(key));
-    return const_iterator(res.first, res.second, state_.last_leaf_);
+    return MakeConstIterator(res.first, res.second);
   }
   const_iterator find(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::Find(&state_, KeyCodec<KeyT>::ToStorage(key));
-    return const_iterator(res.first, res.second, state_.last_leaf_);
+    return MakeConstIterator(res.first, res.second);
   }
 
   iterator lower_bound(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeMap*>(this)->lower_bound(key);
-    return iterator(const_cast<LeafT*>(it.node()), it.slot(),
-                    state_.last_leaf_);
+    return MakeIterator(const_cast<LeafT*>(it.node()), it.slot());
   }
   iterator upper_bound(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeMap*>(this)->upper_bound(key);
-    return iterator(const_cast<LeafT*>(it.node()), it.slot(),
-                    state_.last_leaf_);
+    return MakeIterator(const_cast<LeafT*>(it.node()), it.slot());
   }
   iterator find(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeMap*>(this)->find(key);
-    return iterator(const_cast<LeafT*>(it.node()), it.slot(),
-                    state_.last_leaf_);
+    return MakeIterator(const_cast<LeafT*>(it.node()), it.slot());
   }
 
   // Direct pointer lookup avoiding iterator construction. Reinterprets the
@@ -618,8 +688,7 @@ class HWY_ATTR_OWNER BTreeMap {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key), s_val,
                                 /*assign_if_exists=*/false);
-    return {iterator(res.first.first, res.first.second, state_.last_leaf_),
-            res.second};
+    return {MakeIterator(res.first.first, res.first.second), res.second};
   }
   std::pair<iterator, bool> insert(const value_type& kv) HWY_LIFETIME_BOUND {
     return insert(kv.first, kv.second);
@@ -634,19 +703,19 @@ class HWY_ATTR_OWNER BTreeMap {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key), s_val,
                                 /*assign_if_exists=*/true);
-    return {iterator(res.first.first, res.first.second, state_.last_leaf_),
-            res.second};
+    return {MakeIterator(res.first.first, res.first.second), res.second};
   }
   // Inserts key and value using `hint` as a suggestion for the insertion
   // position. Returns an iterator to the inserted or existing element. If an
   // insertion occurs, all other iterators are invalidated.
   iterator insert(const_iterator hint, KeyT key,
                   const ValueT& value) HWY_LIFETIME_BOUND {
+    AssertValidIterator(hint);
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key), s_val,
                                     /*assign_if_exists=*/false);
-    return iterator(res.first, res.second, state_.last_leaf_);
+    return MakeIterator(res.first, res.second);
   }
   iterator insert(const_iterator hint,
                   const value_type& kv) HWY_LIFETIME_BOUND {
@@ -659,11 +728,12 @@ class HWY_ATTR_OWNER BTreeMap {
   }
   iterator insert_or_assign(const_iterator hint, KeyT key,
                             const ValueT& value) HWY_LIFETIME_BOUND {
+    AssertValidIterator(hint);
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key), s_val,
                                     /*assign_if_exists=*/true);
-    return iterator(res.first, res.second, state_.last_leaf_);
+    return MakeIterator(res.first, res.second);
   }
   // Erases `key` if present. Returns the number of elements erased (0 or 1).
   // If an erasure occurs, all iterators are invalidated.
@@ -673,17 +743,16 @@ class HWY_ATTR_OWNER BTreeMap {
   // Erases the element at `pos` (must not be end()). Returns an iterator to the
   // following element, or end(). All other iterators are invalidated.
   iterator erase(const_iterator pos) HWY_LIFETIME_BOUND {
+    AssertValidIterator(pos);
     auto res = Dispatch::EraseIter(&state_, pos.leaf(), pos.slot());
-    return iterator(res.first, res.second, state_.last_leaf_);
+    return MakeIterator(res.first, res.second);
   }
 
   const LeafT* last_leaf() const HWY_LIFETIME_BOUND {
     return state_.last_leaf_;
   }
   LeafT* last_leaf() HWY_LIFETIME_BOUND { return state_.last_leaf_; }
-  const BTreeState<StorageKeyT, LeafT>* state() const HWY_LIFETIME_BOUND {
-    return &state_;
-  }
+  const StateT* state() const HWY_LIFETIME_BOUND { return &state_; }
 
   // Batch Query (Amortizes dynamic dispatch overhead)
   bool contains(KeyT key) const { return Contains(key); }
@@ -695,15 +764,27 @@ class HWY_ATTR_OWNER BTreeMap {
                             count, kSignMask, out);
   }
   void FindBatch(const KeyT* keys, size_t count, const_iterator* out) const {
-    static_assert(sizeof(const_iterator) == 3 * sizeof(void*));
+#if HWY_BTREE_CHECK_ITERATORS
+    static_assert(sizeof(const_iterator) ==
+                  3 * sizeof(void*) + 2 * sizeof(size_t));
+#else
+    static_assert(sizeof(const_iterator) == 2 * sizeof(void*) + sizeof(size_t));
+#endif
     static_assert(IsTriviallyCopyable<const_iterator>());
+    static_assert(IsStandardLayout<const_iterator>());
     Dispatch::FindBatch(&state_, reinterpret_cast<const StorageKeyT*>(keys),
                         count, kSignMask, reinterpret_cast<void*>(out));
   }
   void LowerBoundBatch(const KeyT* keys, size_t count,
                        const_iterator* out) const {
-    static_assert(sizeof(const_iterator) == 3 * sizeof(void*));
+#if HWY_BTREE_CHECK_ITERATORS
+    static_assert(sizeof(const_iterator) ==
+                  3 * sizeof(void*) + 2 * sizeof(size_t));
+#else
+    static_assert(sizeof(const_iterator) == 2 * sizeof(void*) + sizeof(size_t));
+#endif
     static_assert(IsTriviallyCopyable<const_iterator>());
+    static_assert(IsStandardLayout<const_iterator>());
     Dispatch::LowerBoundBatch(&state_,
                               reinterpret_cast<const StorageKeyT*>(keys), count,
                               kSignMask, reinterpret_cast<void*>(out));
@@ -719,9 +800,42 @@ class HWY_ATTR_OWNER BTreeMap {
   }
 
  private:
+  friend struct detail::BTreeIteratorAccess;
   using Dispatch = detail::MapDispatch<StorageKeyT, StorageValueT>;
 
-  BTreeState<StorageKeyT, LeafT> state_;
+  HWY_INLINE const_iterator
+  MakeConstIterator(const LeafT* leaf, size_t slot) const HWY_LIFETIME_BOUND {
+#if HWY_BTREE_CHECK_ITERATORS
+    return const_iterator(leaf, slot, state_.last_leaf_, &state_,
+                          state_.Generation());
+#else
+    return const_iterator(leaf, slot, state_.last_leaf_);
+#endif
+  }
+
+  HWY_INLINE iterator MakeIterator(LeafT* leaf,
+                                   size_t slot) HWY_LIFETIME_BOUND {
+#if HWY_BTREE_CHECK_ITERATORS
+    return iterator(leaf, slot, state_.last_leaf_, &state_,
+                    state_.Generation());
+#else
+    return iterator(leaf, slot, state_.last_leaf_);
+#endif
+  }
+
+  HWY_INLINE void AssertValidIterator(const const_iterator& it) const {
+#if HWY_BTREE_CHECK_ITERATORS
+    HWY_ASSERT_M(
+        it.owner_state() == &state_,
+        "Iterator belongs to a different or default-constructed BTree");
+    HWY_ASSERT_M(it.generation() == state_.Generation(),
+                 "Iterator was invalidated by a previous mutation");
+#else
+    (void)it;
+#endif
+  }
+
+  StateT state_;
 };
 
 template <typename KeyT, typename ValueT>

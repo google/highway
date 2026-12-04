@@ -9,6 +9,8 @@
 #include <map>
 #include <vector>
 
+#include "hwy/contrib/btree/btree_nodes.h"
+
 // Skip older x86 and redundant Arm targets (NEON_WITHOUT_AES, SVE2, and
 // SVE2_128 still run) to keep CppCompile time well within CI limits.
 #ifndef HWY_DISABLED_TARGETS
@@ -53,7 +55,7 @@ struct Custom32 {
   }
 };
 static_assert(sizeof(Custom32) == 4);
-static_assert(std::is_trivially_copyable_v<Custom32>);
+static_assert(hwy::IsTriviallyCopyable<Custom32>());
 
 struct Custom64 {
   int32_t a = 0;
@@ -67,7 +69,7 @@ struct Custom64 {
   }
 };
 static_assert(sizeof(Custom64) == 8);
-static_assert(std::is_trivially_copyable_v<Custom64>);
+static_assert(hwy::IsTriviallyCopyable<Custom64>());
 
 #if (HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_EMU128) && !HWY_IDE
 #define DEFINE_MAP_KEY_STUBS(KeySuffix)               \
@@ -414,6 +416,204 @@ HWY_EXPORT_AND_TEST_P(BTreeMap64PublicTest, TestMapCustomValues64);
 HWY_EXPORT_AND_TEST_P(BTreeMap64PublicTest, TestMapBatchOperations64);
 HWY_EXPORT_AND_TEST_P(BTreeMap64PublicTest, TestMapSignedBoundaries64);
 HWY_AFTER_TEST();
+
+#if defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
+
+TEST(BTreeMap64DeathTest, EraseEndAndOutOfRangeSlot) {
+  using Map = hwy::BTreeMap<uint64_t, uint64_t>;
+  Map m;
+  m.insert(10, 100);
+  m.insert(20, 200);
+  m.insert(30, 300);
+
+  ASSERT_DEATH(m.erase(m.end()), "iterator is not dereferenceable");
+
+  auto first = m.begin();
+  auto oob = hwy::detail::BTreeIteratorAccess::MakeConstIterator(
+      m, first.leaf(), first.leaf()->NumKeys());
+  ASSERT_DEATH(m.erase(oob), "iterator is not dereferenceable");
+  ASSERT_DEATH(m.insert(oob, 99, 990), "iterator slot out of range");
+
+#if HWY_IS_DEBUG_BUILD
+  ASSERT_DEATH((void)*m.end(), "dereference an invalid or end");
+  ASSERT_DEATH((void)m.end().operator->(), "dereference an invalid or end");
+  ASSERT_DEATH((void)*oob, "dereference an invalid or end");
+#endif  // HWY_IS_DEBUG_BUILD
+
+  // Non-end() hint on an empty tree is rejected even without sanitizer checks.
+  Map empty_map;
+#if HWY_BTREE_CHECK_ITERATORS
+  ASSERT_DEATH(empty_map.insert(first, 1, 10),
+               "different or default-constructed BTree");
+#else
+  ASSERT_DEATH(empty_map.insert(first, 1, 10),
+               "non-end iterator on empty tree");
+#endif
+
+  // Realistic stale-slot shrink (erasing the last key makes `it.slot() ==
+  // NumKeys()`): caught by generation check under sanitizers and by always-on
+  // HWY_ASSERT bounds checks in -c opt / fastbuild.
+  auto stale_tail = m.find(30);
+  m.erase(30);
+#if HWY_BTREE_CHECK_ITERATORS
+  ASSERT_DEATH(m.erase(stale_tail), "invalidated by a previous mutation");
+  ASSERT_DEATH(m.insert(stale_tail, 25, 250),
+               "invalidated by a previous mutation");
+#else
+  ASSERT_DEATH(m.erase(stale_tail), "iterator is not dereferenceable");
+  ASSERT_DEATH(m.insert(stale_tail, 25, 250), "iterator slot out of range");
+#endif
+
+  // Stale non-end() hint after clear() on a now-empty tree.
+  auto stale_before_clear = m.begin();
+  m.clear();
+#if HWY_BTREE_CHECK_ITERATORS
+  ASSERT_DEATH(m.insert(stale_before_clear, 5, 50),
+               "invalidated by a previous mutation");
+#else
+  ASSERT_DEATH(m.insert(stale_before_clear, 5, 50),
+               "non-end iterator on empty tree");
+#endif
+}
+
+#if HWY_BTREE_CHECK_ITERATORS
+TEST(BTreeMap64DeathTest, SanitizerGenerationAndOwnerChecks) {
+  using Map = hwy::BTreeMap<uint64_t, uint64_t>;
+  Map a;
+  a.insert(10, 100);
+  a.insert(20, 200);
+  a.insert(30, 300);
+
+  // Two default-constructed iterators may still be compared.
+  Map::const_iterator def1;
+  Map::const_iterator def2;
+  HWY_ASSERT(def1 == def2);
+
+  // Non-mutating duplicate insert and missing erase do not invalidate live
+  // iterators.
+  auto live_it = a.find(20);
+  auto rev_it = a.rbegin();
+  HWY_ASSERT(!a.insert(20, 999).second);
+  HWY_ASSERT_EQ(size_t{0}, a.erase(999));
+  HWY_ASSERT_EQ(uint64_t{20}, live_it->first);
+  HWY_ASSERT_EQ(uint64_t{200}, live_it->second);
+  HWY_ASSERT_EQ(uint64_t{30}, rev_it->first);
+
+  // Mutating `a` invalidates all outstanding iterators (including
+  // reverse_iterator and operator->) even when slot < count.
+  a.insert(5, 50);
+  ASSERT_DEATH((void)*live_it, "invalidated BTree iterator");
+  ASSERT_DEATH((void)live_it->first, "invalidated BTree iterator");
+  ASSERT_DEATH(++live_it, "invalidated BTree iterator");
+  ASSERT_DEATH(--live_it, "invalidated BTree iterator");
+  ASSERT_DEATH((void)(live_it == a.end()), "invalidated BTree iterator");
+  ASSERT_DEATH((void)*rev_it, "invalidated BTree iterator");
+  ASSERT_DEATH((void)rev_it->first, "invalidated BTree iterator");
+  ASSERT_DEATH(a.erase(live_it), "invalidated by a previous mutation");
+  ASSERT_DEATH(a.insert(live_it, 25, 250),
+               "invalidated by a previous mutation");
+
+  // Batch lookup iterators (both 8-way SIMD loop and scalar tail, including
+  // hits, misses, and next-leaf rollover in LowerBoundBatch) carry valid
+  // owner/generation metadata until the next mutation.
+  Map big;
+  for (uint64_t i = 0; i < 200; ++i) {
+    big.insert(i * 10, i * 100);
+  }
+  HWY_ASSERT(big.height() >= 1);
+  const auto* first_leaf = big.state()->first_leaf_;
+  HWY_ASSERT(first_leaf != nullptr && first_leaf->Next() != nullptr);
+  const uint64_t leaf0_max = GetLeafKey(first_leaf, first_leaf->NumKeys() - 1);
+  const uint64_t leaf1_min = GetLeafKey(first_leaf->Next(), 0);
+  HWY_ASSERT(leaf1_min - leaf0_max >= 3);
+  const uint64_t rollover_q = leaf0_max + 1;
+
+  constexpr size_t kBatchCount = 10;  // 8-way SIMD micro-batch + 2 scalar tail
+  const uint64_t queries[kBatchCount] = {
+      0,    5,  rollover_q, 50000, leaf0_max, leaf1_min, leaf1_min + 1,
+      1990, 20, 25};
+  Map::const_iterator find_out[kBatchCount];
+  Map::const_iterator lb_out[kBatchCount];
+  big.FindBatch(queries, kBatchCount, find_out);
+  big.LowerBoundBatch(queries, kBatchCount, lb_out);
+
+  for (size_t i = 0; i < kBatchCount; ++i) {
+    HWY_ASSERT(find_out[i] == big.find(queries[i]));
+    HWY_ASSERT(lb_out[i] == big.lower_bound(queries[i]));
+  }
+  HWY_ASSERT(find_out[0] != big.end());
+  HWY_ASSERT_EQ(uint64_t{0}, find_out[0]->second);
+  HWY_ASSERT(find_out[2] == big.end());
+  HWY_ASSERT(find_out[3] == big.end());
+  HWY_ASSERT(lb_out[2] != big.end());
+  HWY_ASSERT_EQ(leaf1_min, lb_out[2]->first);
+  HWY_ASSERT(lb_out[3] == big.end());
+
+  big.insert(1, 1);
+  ASSERT_DEATH((void)*find_out[0], "invalidated BTree iterator");
+  ASSERT_DEATH((void)(find_out[3] == big.end()), "invalidated BTree iterator");
+  ASSERT_DEATH((void)*find_out[8], "invalidated BTree iterator");
+  ASSERT_DEATH((void)*lb_out[0], "invalidated BTree iterator");
+  ASSERT_DEATH((void)*lb_out[2], "invalidated BTree iterator");
+  ASSERT_DEATH((void)(lb_out[3] == big.end()), "invalidated BTree iterator");
+  ASSERT_DEATH((void)*lb_out[8], "invalidated BTree iterator");
+
+  // Cross-container iterators are rejected on both non-empty and empty trees.
+  Map b;
+  b.insert(10, 100);
+  b.insert(20, 200);
+  b.insert(30, 300);
+  Map empty_map;
+  ASSERT_DEATH(a.erase(b.find(20)), "different or default-constructed BTree");
+  ASSERT_DEATH(a.insert(b.find(20), 15, 150),
+               "different or default-constructed BTree");
+  ASSERT_DEATH(a.insert_or_assign(b.find(20), 15, 150),
+               "different or default-constructed BTree");
+  ASSERT_DEATH(empty_map.insert(b.find(20), 15, 150),
+               "different or default-constructed BTree");
+  ASSERT_DEATH((void)(a.begin() == b.begin()),
+               "different or default-constructed BTree");
+
+  // Default-constructed iterators are rejected against live trees.
+  ASSERT_DEATH((void)(def1 == a.end()),
+               "different or default-constructed BTree");
+  ASSERT_DEATH(a.erase(def1), "different or default-constructed BTree");
+  ASSERT_DEATH(a.insert(def1, 1, 10), "different or default-constructed BTree");
+
+  // swap(), clear(), copy assignment, move construction, and move assignment
+  // invalidate outstanding iterators.
+  auto swap_it_a = a.begin();
+  auto swap_it_b = b.begin();
+  a.swap(b);
+  ASSERT_DEATH((void)*swap_it_a, "invalidated BTree iterator");
+  ASSERT_DEATH((void)*swap_it_b, "invalidated BTree iterator");
+
+  auto copy_dst_it = a.begin();
+  auto copy_src_it = b.begin();
+  a = b;
+  ASSERT_DEATH((void)*copy_dst_it, "invalidated BTree iterator");
+  HWY_ASSERT_EQ(uint64_t{5}, copy_src_it->first);
+
+  auto clear_it = a.begin();
+  a.clear();
+  ASSERT_DEATH((void)(clear_it == a.end()), "invalidated BTree iterator");
+
+  a.insert(40, 400);
+  auto move_dst_it = a.begin();
+  auto move_src_it = b.begin();
+  a = std::move(b);
+  ASSERT_DEATH((void)*move_dst_it, "invalidated BTree iterator");
+  ASSERT_DEATH((void)*move_src_it, "invalidated BTree iterator");
+
+  auto move_ctor_it = a.begin();
+  Map moved = std::move(a);
+  (void)moved;
+  ASSERT_DEATH((void)*move_ctor_it, "invalidated BTree iterator");
+}
+#endif  // HWY_BTREE_CHECK_ITERATORS
+
+#endif  // defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
+
 }  // namespace hwy
 HWY_TEST_MAIN();
 #endif  // HWY_ONCE

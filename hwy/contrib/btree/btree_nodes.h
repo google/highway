@@ -455,6 +455,25 @@ template <typename Leaf>
 constexpr size_t kMaxLiveLeafKeys = HWY_MIN(Leaf::kMax8, size_t{256});
 
 // -----------------------------------------------------------------------------
+// Iterator Validation (Sanitizer Builds Only)
+// -----------------------------------------------------------------------------
+// Similar to ABSL_BTREE_ENABLE_GENERATIONS: enables O(1) stale-iterator and
+// cross-container iterator validation in whole-binary sanitizer builds (ODR-
+// safe across mixed optimization levels, zero bytes / zero cycles in -c opt
+// and fastbuild). Because this changes sizeof(BTreeState) (40B -> 48B) and
+// sizeof(const_iterator) (24B -> 40B) across precompiled dispatch libraries, it
+// cannot be directly overridden per-TU, and NDEBUG_SANITIZER (if used) must be
+// defined consistently across the entire binary.
+#ifdef HWY_BTREE_CHECK_ITERATORS
+#error HWY_BTREE_CHECK_ITERATORS cannot be directly set
+#elif (HWY_IS_ASAN || HWY_IS_HWASAN || HWY_IS_MSAN) && \
+    !defined(NDEBUG_SANITIZER)
+#define HWY_BTREE_CHECK_ITERATORS 1
+#else
+#define HWY_BTREE_CHECK_ITERATORS 0
+#endif
+
+// -----------------------------------------------------------------------------
 // BTreeState: Shared layout for public container and internal SIMD engine.
 template <typename KeyT,
           typename LeafT = LeafNode<typename KeyCodec<KeyT>::StorageKey>>
@@ -468,7 +487,48 @@ struct BTreeState {
   LeafT* last_leaf_ = nullptr;
   size_t tree_height_ = 0;
   size_t num_elements_ = 0;
+#if HWY_BTREE_CHECK_ITERATORS
+  // Monotonic mutation counter (incremented on insert, erase, clear, move,
+  // assign, and swap) used to detect invalidated iterators.
+  size_t generation_ = 0;
+#endif
+
+  HWY_INLINE void BumpGeneration() {
+#if HWY_BTREE_CHECK_ITERATORS
+    ++generation_;
+#endif
+  }
+
+  HWY_INLINE size_t Generation() const {
+#if HWY_BTREE_CHECK_ITERATORS
+    return generation_;
+#else
+    return 0;
+#endif
+  }
+
+  HWY_INLINE void SetGeneration(size_t gen) {
+#if HWY_BTREE_CHECK_ITERATORS
+    generation_ = gen;
+#else
+    (void)gen;
+#endif
+  }
 };
+
+namespace detail {
+// Internal accessor so BTreeMap/BTreeSet tests can construct a const_iterator
+// bound to a tree's state without exposing a public raw `(leaf, slot, ...)`
+// constructor. (Target-scoped BTree dispatch implementations use
+// HWY_NAMESPACE::detail::BTreeIteratorAccess in btree-inl.h.)
+struct BTreeIteratorAccess {
+  template <typename TreeT, typename LeafPtrT>
+  static HWY_INLINE auto MakeConstIterator(const TreeT& tree HWY_LIFETIME_BOUND,
+                                           LeafPtrT leaf, size_t slot) {
+    return tree.MakeConstIterator(leaf, slot);
+  }
+};
+}  // namespace detail
 
 // -----------------------------------------------------------------------------
 // Key Decompression Primitives

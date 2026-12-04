@@ -306,6 +306,28 @@ HWY_NOINLINE void TestAllType() {
   static_assert(IsSame<UnderlyingType<const Scoped&>, int8_t>(),
                 "UnderlyingType ignores cv/ref");
   static_assert(IsSame<UnderlyingType<int>, void>(), "non-enum is void");
+
+  struct StdLayout {
+    int a;
+    double b;
+  };
+  struct NonStdLayout {
+    virtual ~NonStdLayout() = default;
+    int a = 0;
+  };
+  struct MixedAccess {
+   public:
+    int a = 0;
+    int GetB() const { return b_; }
+
+   private:
+    int b_ = 0;
+  };
+  static_assert(IsStandardLayout<int>() && IsStandardLayout<StdLayout>(),
+                "IsStandardLayout");
+  static_assert(
+      !IsStandardLayout<NonStdLayout>() && !IsStandardLayout<MixedAccess>(),
+      "!IsStandardLayout");
 }
 
 struct TestIsSame {
@@ -1012,12 +1034,10 @@ HWY_NOINLINE void TestAllNativeFromLittleEndian() {
 
   HWY_ASSERT_EQ(static_cast<int8_t>(86),
                 NativeFromLittleEndian(static_cast<int8_t>(86 ^ i64_zero)));
-  HWY_ASSERT_EQ(
-      static_cast<int8_t>(26u),
-      NativeFromLittleEndian(static_cast<uint8_t>(26u ^ u64_zero)));
-  HWY_ASSERT_EQ(
-      static_cast<int16_t>(HWY_IS_LITTLE_ENDIAN ? 11149 : -29397),
-      NativeFromLittleEndian(static_cast<int16_t>(11149 ^ i64_zero)));
+  HWY_ASSERT_EQ(static_cast<int8_t>(26u),
+                NativeFromLittleEndian(static_cast<uint8_t>(26u ^ u64_zero)));
+  HWY_ASSERT_EQ(static_cast<int16_t>(HWY_IS_LITTLE_ENDIAN ? 11149 : -29397),
+                NativeFromLittleEndian(static_cast<int16_t>(11149 ^ i64_zero)));
   HWY_ASSERT_EQ(
       static_cast<uint16_t>(HWY_IS_LITTLE_ENDIAN ? 11604u : 21549u),
       NativeFromLittleEndian(static_cast<uint16_t>(11604u ^ u64_zero)));
@@ -1316,7 +1336,8 @@ struct TestSpecialFloat {
 
   // The emulated scalar operators (value ctor, unary minus, ++/--) are provided
   // when the special float lacks a native type. When a native type exists they
-  // are only available if the native operators are (HWY_HAVE_SCALAR_*_OPERATORS).
+  // are only available if the native operators are
+  // (HWY_HAVE_SCALAR_*_OPERATORS).
   template <class T>
   static constexpr bool EnableSpecialFloatScalarOpsTest() {
     return (hwy::IsSame<T, float16_t>() &&
@@ -1332,17 +1353,18 @@ struct TestSpecialFloat {
   template <class T,
             hwy::EnableIf<EnableSpecialFloatScalarOpsTest<T>()>* = nullptr>
   static HWY_NOINLINE void TestSpecialFloatScalarOps(T /*unused*/) {
-    HWY_ASSERT_EQ(2.0f, ConvertScalarTo<float>(T(2)));    // value ctor from int
-    HWY_ASSERT_EQ(2.5f, ConvertScalarTo<float>(T(2.5)));  // value ctor from double
+    HWY_ASSERT_EQ(2.0f, ConvertScalarTo<float>(T(2)));  // value ctor from int
+    HWY_ASSERT_EQ(2.5f,
+                  ConvertScalarTo<float>(T(2.5)));  // value ctor from double
     HWY_ASSERT_EQ(-3.0f, ConvertScalarTo<float>(-T(3)));  // unary minus
     // Start from a value the compiler cannot predict, then PreventElision on
     // the result so the increment/decrement is not optimized away.
-    T inc = T(Unpredictable1());  // == 1
-    ++inc;                        // 2
+    T inc = T(Unpredictable1());                       // == 1
+    ++inc;                                             // 2
     HWY_ASSERT_EQ(2.0f, ConvertScalarTo<float>(inc));  // pre-increment
     PreventElision(inc);
-    T dec = T(Unpredictable1());  // == 1
-    --dec;                        // 0
+    T dec = T(Unpredictable1());                       // == 1
+    --dec;                                             // 0
     HWY_ASSERT_EQ(0.0f, ConvertScalarTo<float>(dec));  // pre-decrement
     PreventElision(dec);
   }
@@ -1480,8 +1502,8 @@ TEST(BaseDeathTest, SafeAddOverflow) {
       "SumFits");
   ASSERT_DEATH(
       {
-        const int64_t unused = SafeAdd<int64_t>(
-            static_cast<uint64_t>(LimitsMax<int64_t>()), one);
+        const int64_t unused =
+            SafeAdd<int64_t>(static_cast<uint64_t>(LimitsMax<int64_t>()), one);
         (void)unused;
       },
       "SumFits");

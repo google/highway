@@ -82,6 +82,10 @@ static_assert(
         alignof(
             typename hwy::BTreeMap<BTREE_KEY_T, BTREE_VALUE_T>::const_iterator),
     "TreeEngine::const_iterator must match BTreeMap::const_iterator alignment");
+static_assert(hwy::IsStandardLayout<typename TreeEngine::const_iterator>() &&
+                  hwy::IsStandardLayout<typename hwy::BTreeMap<
+                      BTREE_KEY_T, BTREE_VALUE_T>::const_iterator>(),
+              "BTreeMap const_iterator types must be standard layout");
 
 // The *Impl functions below wrap a short-lived engine adapter around the
 // BTreeMap's state and run the corresponding engine operation on it. Engine
@@ -172,7 +176,8 @@ std::pair<TreeLeaf*, size_t> MapInsertHintImpl(
     TreeState* state, const TreeLeaf* hint_leaf, size_t hint_slot,
     BTREE_KEY_T key, BTREE_VALUE_T value, bool assign_if_exists) {
   TreeEngine tree(state);
-  typename TreeEngine::const_iterator hint(hint_leaf, hint_slot);
+  auto hint = detail::BTreeIteratorAccess::MakeConstIterator(tree, hint_leaf,
+                                                             hint_slot);
   auto it = assign_if_exists ? tree.insert_or_assign(hint, key, value)
                              : tree.insert(hint, key, value);
   return {it.leaf(), it.slot()};
@@ -186,7 +191,8 @@ void MapEraseImpl(TreeState* state, BTREE_KEY_T key, size_t* out_erased) {
 void MapEraseIterImpl(TreeState* state, const TreeLeaf* leaf, size_t slot,
                       TreeLeaf** out_leaf, size_t* out_slot) {
   TreeEngine tree(state);
-  auto it = tree.erase(typename TreeEngine::const_iterator(leaf, slot));
+  auto pos = detail::BTreeIteratorAccess::MakeConstIterator(tree, leaf, slot);
+  auto it = tree.erase(pos);
   *out_leaf = it.leaf();
   *out_slot = it.slot();
 }

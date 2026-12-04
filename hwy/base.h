@@ -790,6 +790,11 @@ HWY_API constexpr bool IsTrivial() {
 }
 
 template <class T>
+HWY_API constexpr bool IsStandardLayout() {
+  return __is_standard_layout(T);
+}
+
+template <class T>
 HWY_API constexpr bool IsEnum() {
   return __is_enum(RemoveCvRef<T>);
 }
@@ -1370,7 +1375,7 @@ HWY_API HWY_F16_CONSTEXPR float F32FromF16(float16_t f16) {
 // either C++23 if consteval or __builtin_is_constant_evaluated.
 #define HWY_F16_FROM_F32_DASSERT(condition) \
   do {                                      \
-    if (!IsConsteval()) {  \
+    if (!IsConsteval()) {                   \
       HWY_DASSERT(condition);               \
     }                                       \
   } while (0)
@@ -2804,11 +2809,10 @@ static HWY_INLINE constexpr uint64_t ScalarByteSwap(
 #elif HWY_COMPILER_MSVC >= 1926
 static HWY_INLINE constexpr uint16_t ScalarByteSwap(
     hwy::SizeTag<2> /*size_tag*/, uint16_t val) noexcept {
-  return IsConsteval()
-             ? static_cast<uint16_t>(
-                   ((static_cast<unsigned>(val) & 0xFFu) << 8) |
-                   (static_cast<unsigned>(val) >> 8))
-             : _byteswap_ushort(val);
+  return IsConsteval() ? static_cast<uint16_t>(
+                             ((static_cast<unsigned>(val) & 0xFFu) << 8) |
+                             (static_cast<unsigned>(val) >> 8))
+                       : _byteswap_ushort(val);
 }
 static HWY_INLINE constexpr uint32_t ScalarByteSwap(
     hwy::SizeTag<4> /*size_tag*/, uint32_t val) noexcept {
@@ -2857,8 +2861,8 @@ static HWY_INLINE constexpr T ScalarByteSwap(hwy::SizeTag<kSize> /*size_tag*/,
 template <class T, HWY_IF_INTEGER(RemoveCvRef<T>)>
 HWY_API constexpr RemoveCvRef<T> ScalarByteSwap(T val) noexcept {
   using TU = MakeUnsigned<MakeLaneTypeIfInteger<RemoveCvRef<T>>>;
-  return static_cast<RemoveCvRef<T>>(detail::ScalarByteSwap(
-    hwy::SizeTag<sizeof(TU)>(), static_cast<TU>(val)));
+  return static_cast<RemoveCvRef<T>>(
+      detail::ScalarByteSwap(hwy::SizeTag<sizeof(TU)>(), static_cast<TU>(val)));
 }
 
 template <class T, HWY_IF_INTEGER(RemoveCvRef<T>)>

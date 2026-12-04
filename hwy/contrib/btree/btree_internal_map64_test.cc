@@ -38,6 +38,7 @@
 // After highway.h
 #include "hwy/contrib/btree/btree-inl.h"
 #include "hwy/contrib/btree/btree_test_util-inl.h"
+#include "hwy/tests/hwy_gtest.h"
 #include "hwy/tests/test_util-inl.h"
 
 HWY_BEFORE_NAMESPACE();
@@ -54,7 +55,69 @@ HWY_NOINLINE void TestBTreeMapU64U64() {}
 HWY_NOINLINE void TestBTreeMapU64F64() {}
 HWY_NOINLINE void TestBTreeMapI64F64() {}
 HWY_NOINLINE void TestBTreeMapPtrAndEnum64() {}
+#if defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
+HWY_NOINLINE void TestBTreeDirectIteratorDeath64() {}
+#endif
 #else
+#if defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
+HWY_NOINLINE void TestBTreeDirectIteratorDeath64() {
+  using DirectMap = BTreeMap<uint64_t, uint64_t>;
+  DirectMap a;
+  a.insert(10, 100);
+  a.insert(20, 200);
+  a.insert(30, 300);
+
+  ASSERT_DEATH(a.erase(a.end()), "iterator is not dereferenceable");
+
+  auto first = a.begin();
+  auto oob = detail::BTreeIteratorAccess::MakeConstIterator(
+      a, first.leaf(), first.leaf()->NumKeys());
+  ASSERT_DEATH(a.erase(oob), "iterator is not dereferenceable");
+  ASSERT_DEATH(a.insert(oob, 99, 990), "iterator slot out of range");
+
+  // Non-end() hint on an empty tree is rejected even without sanitizer checks.
+  DirectMap empty_map;
+#if HWY_BTREE_CHECK_ITERATORS
+  ASSERT_DEATH(empty_map.insert(first, 1, 10),
+               "different or default-constructed BTree");
+#else
+  ASSERT_DEATH(empty_map.insert(first, 1, 10),
+               "non-end iterator on empty tree");
+#endif
+
+#if HWY_IS_DEBUG_BUILD
+  ASSERT_DEATH((void)*a.end(), "dereference an invalid or end");
+  ASSERT_DEATH((void)a.end().operator->(), "dereference an invalid or end");
+  ASSERT_DEATH((void)a.cend().operator->(), "dereference an invalid or end");
+  ASSERT_DEATH((void)*oob, "dereference an invalid or end");
+
+  BTreeSet<uint64_t> s;
+  s.insert(10);
+  ASSERT_DEATH((void)*s.end(), "dereference an invalid or end");
+  ASSERT_DEATH((void)s.end().operator->(), "dereference an invalid or end");
+  ASSERT_DEATH((void)s.cend().operator->(), "dereference an invalid or end");
+#endif  // HWY_IS_DEBUG_BUILD
+
+#if HWY_BTREE_CHECK_ITERATORS
+  auto live_it = a.find(20);
+  a.insert(5, 50);
+  ASSERT_DEATH((void)*live_it, "invalidated BTree iterator");
+  ASSERT_DEATH((void)live_it->first, "invalidated BTree iterator");
+  ASSERT_DEATH(a.erase(live_it), "invalidated by a previous mutation");
+  ASSERT_DEATH(a.insert(live_it, 25, 250),
+               "invalidated by a previous mutation");
+
+  DirectMap b;
+  b.insert(10, 100);
+  b.insert(20, 200);
+  b.insert(30, 300);
+  ASSERT_DEATH(a.erase(b.find(20)), "different or default-constructed BTree");
+  ASSERT_DEATH(a.insert(b.find(20), 15, 150),
+               "different or default-constructed BTree");
+#endif  // HWY_BTREE_CHECK_ITERATORS
+}
+#endif  // defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
+
 HWY_NOINLINE void TestMapAdapterMove64() {
   fprintf(stderr, "Running BTreeMap 64-bit adapter move semantics tests...\n");
   DoAdapterMoveTest<BTreeMap<uint64_t, double> >();
@@ -107,6 +170,13 @@ HWY_EXPORT_AND_TEST_P(BTreeInternalMap64Test, TestBTreeMapU64F64);
 HWY_EXPORT_AND_TEST_P(BTreeInternalMap64Test, TestBTreeMapI64F64);
 HWY_EXPORT_AND_TEST_P(BTreeInternalMap64Test, TestBTreeMapPtrAndEnum64);
 HWY_AFTER_TEST();
+
+#if defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
+HWY_EXPORT(TestBTreeDirectIteratorDeath64);
+TEST(BTreeInternalMap64DeathTest, DirectIteratorChecks) {
+  HWY_DYNAMIC_DISPATCH(TestBTreeDirectIteratorDeath64)();
+}
+#endif  // defined(GTEST_HAS_DEATH_TEST) && (HWY_TARGETS != HWY_SCALAR)
 }  // namespace hwy
 HWY_TEST_MAIN();
 
