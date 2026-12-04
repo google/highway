@@ -113,6 +113,17 @@ HWY_NOINLINE void TestAllExtractLane() {
 
 struct TestInsertLane {
 #if !HWY_HAVE_SCALABLE
+  // Without this, clang's RISC-V instruction selection takes minutes for the
+  // and/or chain resulting from EMU128 InsertLane.
+  template <class V>
+  static HWY_INLINE void Barrier(V& v) {
+#if HWY_COMPILER_CLANG && HWY_ARCH_RISCV && HWY_TARGET == HWY_EMU128
+    asm volatile("" : "+m"(v));
+#else
+    (void)v;
+#endif
+  }
+
   template <class D, HWY_IF_LANES_D(BlockDFromD<D>, 1)>
   static HWY_INLINE void DoTestInsertLaneWithConstAmt_0_7(
       D d, TFromD<D>* HWY_RESTRICT lanes) {
@@ -204,34 +215,42 @@ struct TestInsertLane {
 
     lanes[8] = ConvertScalarTo<T>(9);
     v = InsertLane(v, 8, ConvertScalarTo<T>(9));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[9] = ConvertScalarTo<T>(10);
     v = InsertLane(v, 9, ConvertScalarTo<T>(10));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[10] = ConvertScalarTo<T>(11);
     v = InsertLane(v, 10, ConvertScalarTo<T>(11));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[11] = ConvertScalarTo<T>(12);
     v = InsertLane(v, 11, ConvertScalarTo<T>(12));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[12] = ConvertScalarTo<T>(13);
     v = InsertLane(v, 12, ConvertScalarTo<T>(13));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[13] = ConvertScalarTo<T>(14);
     v = InsertLane(v, 13, ConvertScalarTo<T>(14));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[14] = ConvertScalarTo<T>(15);
     v = InsertLane(v, 14, ConvertScalarTo<T>(15));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
 
     lanes[15] = ConvertScalarTo<T>(16);
     v = InsertLane(v, 15, ConvertScalarTo<T>(16));
+    Barrier(v);
     HWY_ASSERT_VEC_EQ(d, lanes, v);
   }
   template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>

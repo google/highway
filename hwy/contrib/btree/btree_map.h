@@ -126,7 +126,7 @@ struct ValueStorageTraits {
 //     if (ShouldErase(it->second)) it = m.erase(it); else ++it;
 //   }
 template <typename KeyT, typename ValueT>
-class BTreeMap {
+class HWY_ATTR_OWNER BTreeMap {
  public:
   using key_type = KeyT;
   using mapped_type = ValueT;
@@ -195,7 +195,7 @@ class BTreeMap {
   // Bidirectional Iterators & Value Proxies
   // ---------------------------------------------------------------------------
   struct MapConstRef {
-    KeyT first;
+    const KeyT first;
     const mapped_type& second;
     // Lets `value_type kv = *it;` and range constructors such as
     // std::vector<value_type>(m.begin(), m.end()) compile.
@@ -204,11 +204,11 @@ class BTreeMap {
 
   struct MapConstArrowProxy {
     MapConstRef ref;
-    const MapConstRef* operator->() const { return &ref; }
+    const MapConstRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
   struct MapMutRef {
-    KeyT first;
+    const KeyT first;
     mapped_type& second;
     operator std::pair<KeyT, mapped_type>() const { return {first, second}; }
     // iterator::reference -> const_iterator::reference, as for std containers.
@@ -217,10 +217,10 @@ class BTreeMap {
 
   struct MapMutArrowProxy {
     MapMutRef ref;
-    MapMutRef* operator->() { return &ref; }
+    const MapMutRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
-  class const_iterator {
+  class HWY_ATTR_VIEW const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = std::pair<KeyT, ValueT>;
@@ -229,8 +229,8 @@ class BTreeMap {
     using pointer = MapConstArrowProxy;
 
     const_iterator() = default;
-    const_iterator(const LeafT* leaf, size_t slot,
-                   const LeafT* last_leaf = nullptr)
+    const_iterator(const LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
+                   const LeafT* last_leaf HWY_LIFETIME_BOUND = nullptr)
         : leaf_(leaf), slot_(slot), last_leaf_(last_leaf) {}
 
     // Reinterprets the aligned StorageValueT* array in the leaf node as
@@ -298,7 +298,7 @@ class BTreeMap {
     const LeafT* last_leaf_ = nullptr;
   };
 
-  class iterator : public const_iterator {
+  class HWY_ATTR_VIEW iterator : public const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = std::pair<KeyT, ValueT>;
@@ -307,7 +307,8 @@ class BTreeMap {
     using pointer = MapMutArrowProxy;
 
     iterator() = default;
-    iterator(LeafT* leaf, size_t slot, LeafT* last_leaf = nullptr)
+    iterator(LeafT* leaf HWY_LIFETIME_BOUND, size_t slot,
+             LeafT* last_leaf HWY_LIFETIME_BOUND = nullptr)
         : const_iterator(leaf, slot, last_leaf) {}
 
     // Reinterprets the aligned StorageValueT* array in the leaf node as
@@ -352,7 +353,7 @@ class BTreeMap {
     LeafT* leaf() const { return const_cast<LeafT*>(this->leaf_); }
   };
 
-  class const_reverse_iterator {
+  class HWY_ATTR_VIEW const_reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = std::pair<KeyT, ValueT>;
@@ -361,7 +362,8 @@ class BTreeMap {
     using pointer = MapConstArrowProxy;
 
     const_reverse_iterator() = default;
-    explicit const_reverse_iterator(const_iterator it) : current_(it) {}
+    explicit const_reverse_iterator(const_iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -407,7 +409,7 @@ class BTreeMap {
     const_iterator current_;
   };
 
-  class reverse_iterator {
+  class HWY_ATTR_VIEW reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = std::pair<KeyT, ValueT>;
@@ -416,7 +418,8 @@ class BTreeMap {
     using pointer = MapMutArrowProxy;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it) : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -479,32 +482,38 @@ class BTreeMap {
   using pointer = typename iterator::pointer;
   using const_pointer = typename const_iterator::pointer;
 
-  iterator begin() {
+  iterator begin() HWY_LIFETIME_BOUND {
     return iterator(state_.first_leaf_, 0, state_.last_leaf_);
   }
-  const_iterator cbegin() const { return begin(); }
-  const_iterator begin() const {
+  const_iterator cbegin() const HWY_LIFETIME_BOUND { return begin(); }
+  const_iterator begin() const HWY_LIFETIME_BOUND {
     return const_iterator(state_.first_leaf_, 0, state_.last_leaf_);
   }
-  iterator end() { return iterator(nullptr, 0, state_.last_leaf_); }
-  const_iterator end() const {
+  iterator end() HWY_LIFETIME_BOUND {
+    return iterator(nullptr, 0, state_.last_leaf_);
+  }
+  const_iterator end() const HWY_LIFETIME_BOUND {
     return const_iterator(nullptr, 0, state_.last_leaf_);
   }
-  const_iterator cend() const { return end(); }
+  const_iterator cend() const HWY_LIFETIME_BOUND { return end(); }
 
-  reverse_iterator rbegin() { return reverse_iterator(end()); }
-  const_reverse_iterator rbegin() const {
+  reverse_iterator rbegin() HWY_LIFETIME_BOUND {
+    return reverse_iterator(end());
+  }
+  const_reverse_iterator rbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(end());
   }
-  const_reverse_iterator crbegin() const {
+  const_reverse_iterator crbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(end());
   }
 
-  reverse_iterator rend() { return reverse_iterator(begin()); }
-  const_reverse_iterator rend() const {
+  reverse_iterator rend() HWY_LIFETIME_BOUND {
+    return reverse_iterator(begin());
+  }
+  const_reverse_iterator rend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(begin());
   }
-  const_reverse_iterator crend() const {
+  const_reverse_iterator crend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(begin());
   }
 
@@ -533,13 +542,13 @@ class BTreeMap {
   // Returns a mutable reference to the value associated with key, inserting a
   // default-constructed value if the key does not exist. Reinterprets the
   // leaf's StorageValueT* array as ValueT* with zero overhead.
-  ValueT& operator[](KeyT key) {
+  ValueT& operator[](KeyT key) HWY_LIFETIME_BOUND {
     auto res = insert(key, ValueT{});
     auto* vals = reinterpret_cast<ValueT*>(res.first.leaf()->Values());
     return vals[res.first.slot()];
   }
 
-  const ValueT& at(KeyT key) const {
+  const ValueT& at(KeyT key) const HWY_LIFETIME_BOUND {
     auto it = find(key);
     if (HWY_UNLIKELY(it == end())) {
       HWY_ABORT("BTreeMap::at: key not found");
@@ -548,7 +557,7 @@ class BTreeMap {
     return vals[it.slot()];
   }
 
-  ValueT& at(KeyT key) {
+  ValueT& at(KeyT key) HWY_LIFETIME_BOUND {
     auto it = find(key);
     if (HWY_UNLIKELY(it == end())) {
       HWY_ABORT("BTreeMap::at: key not found");
@@ -560,30 +569,30 @@ class BTreeMap {
   // ---------------------------------------------------------------------------
   // Range Queries & Mutation
   // ---------------------------------------------------------------------------
-  const_iterator lower_bound(KeyT key) const {
+  const_iterator lower_bound(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::LowerBound(&state_, KeyCodec<KeyT>::ToStorage(key));
     return const_iterator(res.first, res.second, state_.last_leaf_);
   }
-  const_iterator upper_bound(KeyT key) const {
+  const_iterator upper_bound(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::UpperBound(&state_, KeyCodec<KeyT>::ToStorage(key));
     return const_iterator(res.first, res.second, state_.last_leaf_);
   }
-  const_iterator find(KeyT key) const {
+  const_iterator find(KeyT key) const HWY_LIFETIME_BOUND {
     auto res = Dispatch::Find(&state_, KeyCodec<KeyT>::ToStorage(key));
     return const_iterator(res.first, res.second, state_.last_leaf_);
   }
 
-  iterator lower_bound(KeyT key) {
+  iterator lower_bound(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeMap*>(this)->lower_bound(key);
     return iterator(const_cast<LeafT*>(it.node()), it.slot(),
                     state_.last_leaf_);
   }
-  iterator upper_bound(KeyT key) {
+  iterator upper_bound(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeMap*>(this)->upper_bound(key);
     return iterator(const_cast<LeafT*>(it.node()), it.slot(),
                     state_.last_leaf_);
   }
-  iterator find(KeyT key) {
+  iterator find(KeyT key) HWY_LIFETIME_BOUND {
     auto it = static_cast<const BTreeMap*>(this)->find(key);
     return iterator(const_cast<LeafT*>(it.node()), it.slot(),
                     state_.last_leaf_);
@@ -591,12 +600,12 @@ class BTreeMap {
 
   // Direct pointer lookup avoiding iterator construction. Reinterprets the
   // aligned 32-bit or 64-bit storage address to the user's ValueT*.
-  const ValueT* FindValue(KeyT key) const {
+  const ValueT* FindValue(KeyT key) const HWY_LIFETIME_BOUND {
     const StorageValueT* p =
         Dispatch::FindValue(&state_, KeyCodec<KeyT>::ToStorage(key));
     return reinterpret_cast<const ValueT*>(p);
   }
-  ValueT* FindValue(KeyT key) {
+  ValueT* FindValue(KeyT key) HWY_LIFETIME_BOUND {
     return const_cast<ValueT*>(
         static_cast<const BTreeMap*>(this)->FindValue(key));
   }
@@ -605,21 +614,24 @@ class BTreeMap {
   // preventing strict aliasing issues while compiling down to a register move.
   // Returns (iterator to the element, whether it was inserted). If an
   // insertion occurs, all other iterators are invalidated.
-  std::pair<iterator, bool> insert(KeyT key, const ValueT& value) {
+  std::pair<iterator, bool> insert(KeyT key,
+                                   const ValueT& value) HWY_LIFETIME_BOUND {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key), s_val,
                                 /*assign_if_exists=*/false);
     return {iterator(res.first.first, res.first.second, state_.last_leaf_),
             res.second};
   }
-  std::pair<iterator, bool> insert(const value_type& kv) {
+  std::pair<iterator, bool> insert(const value_type& kv) HWY_LIFETIME_BOUND {
     return insert(kv.first, kv.second);
   }
   template <typename... Args>
-  std::pair<iterator, bool> emplace(KeyT key, Args&&... args) {
+  std::pair<iterator, bool> emplace(KeyT key, Args&&... args)
+      HWY_LIFETIME_BOUND {
     return insert(key, ValueT(std::forward<Args>(args)...));
   }
-  std::pair<iterator, bool> insert_or_assign(KeyT key, const ValueT& value) {
+  std::pair<iterator, bool> insert_or_assign(KeyT key, const ValueT& value)
+      HWY_LIFETIME_BOUND {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key), s_val,
                                 /*assign_if_exists=*/true);
@@ -629,22 +641,25 @@ class BTreeMap {
   // Inserts key and value using `hint` as a suggestion for the insertion
   // position. Returns an iterator to the inserted or existing element. If an
   // insertion occurs, all other iterators are invalidated.
-  iterator insert(const_iterator hint, KeyT key, const ValueT& value) {
+  iterator insert(const_iterator hint, KeyT key, const ValueT& value)
+      HWY_LIFETIME_BOUND {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key), s_val,
                                     /*assign_if_exists=*/false);
     return iterator(res.first, res.second, state_.last_leaf_);
   }
-  iterator insert(const_iterator hint, const value_type& kv) {
+  iterator insert(const_iterator hint,
+                  const value_type& kv) HWY_LIFETIME_BOUND {
     return insert(hint, kv.first, kv.second);
   }
   template <typename... Args>
-  iterator emplace_hint(const_iterator hint, KeyT key, Args&&... args) {
+  iterator emplace_hint(const_iterator hint, KeyT key, Args&&... args)
+      HWY_LIFETIME_BOUND {
     return insert(hint, key, ValueT(std::forward<Args>(args)...));
   }
-  iterator insert_or_assign(const_iterator hint, KeyT key,
-                            const ValueT& value) {
+  iterator insert_or_assign(const_iterator hint, KeyT key, const ValueT& value)
+      HWY_LIFETIME_BOUND {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key), s_val,
@@ -658,14 +673,18 @@ class BTreeMap {
   }
   // Erases the element at `pos` (must not be end()). Returns an iterator to the
   // following element, or end(). All other iterators are invalidated.
-  iterator erase(const_iterator pos) {
+  iterator erase(const_iterator pos) HWY_LIFETIME_BOUND {
     auto res = Dispatch::EraseIter(&state_, pos.leaf(), pos.slot());
     return iterator(res.first, res.second, state_.last_leaf_);
   }
 
-  const LeafT* last_leaf() const { return state_.last_leaf_; }
-  LeafT* last_leaf() { return state_.last_leaf_; }
-  const BTreeState<StorageKeyT, LeafT>* state() const { return &state_; }
+  const LeafT* last_leaf() const HWY_LIFETIME_BOUND {
+    return state_.last_leaf_;
+  }
+  LeafT* last_leaf() HWY_LIFETIME_BOUND { return state_.last_leaf_; }
+  const BTreeState<StorageKeyT, LeafT>* state() const HWY_LIFETIME_BOUND {
+    return &state_;
+  }
 
   // Batch Query (Amortizes dynamic dispatch overhead)
   bool contains(KeyT key) const { return Contains(key); }

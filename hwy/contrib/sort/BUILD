@@ -101,13 +101,17 @@ VQSORT_SRCS = [
     "vqsort_i32d.cc",
     "vqsort_i64a.cc",
     "vqsort_i64d.cc",
-    # vqsort_kv64a.cc is in :vqsort_k32v32 and vqsort.cc is in :vqsort_shared.
+    # vqsort_kv64*.cc are in :vqsort_k32v32, vqsort_u64*.cc are in :vqsort_u64,
+    # and vqsort.cc is in :vqsort_shared.
     "vqsort_kv128a.cc",
     "vqsort_kv128d.cc",
     "vqsort_u16a.cc",
     "vqsort_u16d.cc",
     "vqsort_u32a.cc",
     "vqsort_u32d.cc",
+]
+
+VQSORT_U64_SRCS = [
     "vqsort_u64a.cc",
     "vqsort_u64d.cc",
 ]
@@ -143,7 +147,7 @@ VQSORT_TEXTUAL_HDRS = [
     # Placeholder for internal instrumentation. Do not remove.
 ]
 
-# both :vqsort_k32v32 and :vqsort depend on this.
+# :vqsort_k32v32, :vqsort_u64, and :vqsort depend on this.
 cc_library(
     name = "vqsort_shared",
     srcs = [
@@ -186,6 +190,24 @@ cc_library(
 )
 
 cc_library(
+    name = "vqsort_u64",
+    srcs = VQSORT_U64_SRCS,
+    hdrs = [
+        "order.h",  # part of public interface, included by vqsort.h
+        "vqsort.h",  # public interface
+    ],
+    compatible_with = [],
+    local_defines = ["hwy_contrib_EXPORTS"],
+    textual_hdrs = VQSORT_TEXTUAL_HDRS,
+    deps = [
+        ":vqsort_shared",
+        "//:algo",
+        "//:hwy",
+        "//:os_rng",
+    ],
+)
+
+cc_library(
     name = "vqsort",
     srcs = VQSORT_SRCS,
     hdrs = [
@@ -199,6 +221,7 @@ cc_library(
         ":intel",  # required if HAVE_INTEL
         ":vqsort_k32v32",
         ":vqsort_shared",
+        ":vqsort_u64",
         ":vxsort",  # required if HAVE_VXSORT
         "//:algo",
         "//:hwy",
@@ -233,7 +256,7 @@ cc_library(
 # compile times.
 cc_library(
     name = "vqsort_for_test",
-    srcs = VQSORT_SRCS,
+    srcs = VQSORT_SRCS + VQSORT_U64_SRCS,
     hdrs = [
         "order.h",  # part of public interface, included by vqsort.h
         "vqsort.h",  # public interface

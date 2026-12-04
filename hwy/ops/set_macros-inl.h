@@ -117,6 +117,20 @@
 #define HWY_TARGET_IS_AVX10_2 0
 #endif
 
+// Whether Opaque is an empty asm statement with a register constraint, which
+// guarantees that the compiler does not re-read the memory a vector was loaded
+// from. Requires GCC or Clang (including clang-cl) and a SIMD target with
+// such a constraint.
+#undef HWY_HAVE_OPAQUE
+#if (HWY_COMPILER_GCC || HWY_COMPILER_CLANG) &&                          \
+    (HWY_TARGET_IS_SVE || HWY_TARGET == HWY_RVV || HWY_TARGET_IS_NEON || \
+     HWY_TARGET_IS_PPC ||                                                \
+     (HWY_ARCH_X86 && HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SCALAR))
+#define HWY_HAVE_OPAQUE 1
+#else
+#define HWY_HAVE_OPAQUE 0
+#endif
+
 // Supported on all targets except RVV (requires GCC 14 or upcoming Clang)
 #if HWY_TARGET == HWY_RVV &&                                        \
     ((HWY_COMPILER_GCC_ACTUAL && HWY_COMPILER_GCC_ACTUAL < 1400) || \

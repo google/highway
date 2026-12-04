@@ -1451,7 +1451,9 @@ class alignas(HWY_ALIGNMENT) ThreadPool {
   pool::Config config() const { return workers_[0].NextConfig(); }
 
   bool AutoTuneComplete() const { return AutoTuner().Best(); }
-  Span<CostDistribution> AutoTuneCosts() { return AutoTuner().Costs(); }
+  Span<CostDistribution> AutoTuneCosts() HWY_LIFETIME_BOUND {
+    return AutoTuner().Costs();
+  }
 
   static pool::Caller AddCaller(const char* name) {
     return pool::Shared::Get().AddCaller(name);
@@ -1773,11 +1775,11 @@ class alignas(HWY_ALIGNMENT) ThreadPool {
 #endif  // HWY_POOL_EXCEPTIONS
 
   using AutoTuneT = AutoTune<pool::Config, 30>;
-  AutoTuneT& AutoTuner() {
+  AutoTuneT& AutoTuner() HWY_LIFETIME_BOUND {
     static_assert(static_cast<size_t>(PoolWaitMode::kBlock) == 1, "");
     return auto_tune_[static_cast<size_t>(wait_mode_) - 1];
   }
-  const AutoTuneT& AutoTuner() const {
+  const AutoTuneT& AutoTuner() const HWY_LIFETIME_BOUND {
     return auto_tune_[static_cast<size_t>(wait_mode_) - 1];
   }
 

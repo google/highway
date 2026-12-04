@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "hwy/aligned_allocator.h"
 #include "hwy/base.h"
 #include "hwy/io/file.h"
 #include "hwy/io/io_span.h"
@@ -117,6 +118,10 @@ TEST(IOBatchTest, TestIOBatchMemoryFile) {
   // Per-worker `IOWorkerBuf` in `ReadSpans` / `IOBatch::Read`: starts empty,
   // stays empty on single-span fast path, and retains high-water-mark capacity
   // across multi-span fallback reads.
+  static_assert(IOSpans::absl_internal_is_view::value,
+                "IOSpans must opt in as a view");
+  static_assert(std::is_constructible<Span<const IOSpan>, IOSpans>::value,
+                "rvalue IOSpans must construct Span<const IOSpan>");
   static_assert(std::is_constructible<IOSpans, IOSpan(&)[4]>::value,
                 "C array must construct IOSpans");
   static_assert(std::is_constructible<IOSpans, Span<IOSpan>>::value,
@@ -134,6 +139,9 @@ TEST(IOBatchTest, TestIOBatchMemoryFile) {
   HWY_ASSERT_EQ(size_t{0}, worker_buf.Capacity());
   IOBatch single_batch(/*offset=*/0);
   HWY_ASSERT(single_batch.Add(Span<uint8_t>(contiguous_dst, 16)));
+  const Span<const IOSpan> rval_spans(single_batch.Spans());
+  HWY_ASSERT_EQ(size_t{1}, rval_spans.size());
+  HWY_ASSERT_EQ(sizeof(IOSpan), ByteSpan(single_batch.Spans()).size());
   HWY_ASSERT(single_batch.Read(ro_file, worker_buf) == Status(16));
   HWY_ASSERT_EQ(size_t{0}, worker_buf.Capacity());
 

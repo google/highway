@@ -448,7 +448,8 @@ class HWY_IO_DLLEXPORT File {
   // (`span.data() == nullptr`). Unlike `MapImmutable()`, this never maps an OS
   // file or initiates readahead.
   virtual Span<const uint8_t> MaybeSpan(uint64_t /*offset*/,
-                                        size_t /*size*/) const {
+                                        size_t /*size*/) const
+      HWY_LIFETIME_BOUND {
     return Span<const uint8_t>();
   }
 
@@ -536,7 +537,7 @@ class HWY_IO_DLLEXPORT File {
   // `MapWritable` mapping in a `MemoryFile`. The span remains valid until the
   // `File` or its backing store is destroyed.
   virtual Span<uint8_t> MaybeSpanForWrite(uint64_t /*offset*/,
-                                          size_t /*size*/) {
+                                          size_t /*size*/) HWY_LIFETIME_BOUND {
     return Span<uint8_t>();
   }
 

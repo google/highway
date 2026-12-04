@@ -83,6 +83,10 @@ static HWY_FORMAT(1, 2) HWY_MAYBE_UNUSED
   (void)format;
 }
 
+static const int* BaseCTestLifetimeBound(const int* p HWY_LIFETIME_BOUND) {
+  return p;
+}
+
 int main(void) {
   static const int kValues[4] = {HWY_REP4(2)};
   int HWY_CONCAT(local_, 1) = BaseCTestAdd(1, 2);
@@ -96,6 +100,7 @@ int main(void) {
   if (version[0] != '1') return 4;
   if (func[0] == '\0') return 5;
   if (BaseCTestTargetAttr(4) != 5) return 6;
+  if (*BaseCTestLifetimeBound(kValues) != 2) return 7;
   BaseCTestPrint("%s %s", version, func);
   printf("Highway %d.%d.%d debug=%d arch_max_bytes=%d\n", HWY_MAJOR, HWY_MINOR,
          HWY_PATCH, HWY_IS_DEBUG_BUILD, HWY_ARCH_MAX_BYTES);

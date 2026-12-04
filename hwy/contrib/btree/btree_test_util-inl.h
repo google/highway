@@ -1740,12 +1740,43 @@ void DoTypedefsAndObserversTest() {
   auto val_comp = tree.value_comp();
   if constexpr (TreeT::kIsMap) {
     using mapped_type = typename TreeT::mapped_type;
+    using MutIt = typename TreeT::iterator;
+    using ConstIt = typename TreeT::const_iterator;
+    // Key proxy (`first`) must be const on both mutable and const iterators
+    // (preventing silent temporary mutation via `it->first = ...`), while
+    // `second` is assignable only through mutable `iterator`.
+    static_assert(std::is_const_v<decltype(std::declval<MutIt>()->first)>);
+    static_assert(std::is_const_v<decltype(std::declval<ConstIt>()->first)>);
+    static_assert(
+        !std::is_assignable_v<decltype((std::declval<MutIt>()->first)),
+                              key_type>);
+    static_assert(
+        std::is_assignable_v<decltype((std::declval<MutIt>()->second)),
+                             mapped_type>);
+    static_assert(
+        !std::is_assignable_v<decltype((std::declval<ConstIt>()->second)),
+                              mapped_type>);
+
     value_type v1{k1, mapped_type{10}};
     value_type v2{k2, mapped_type{20}};
     HWY_ASSERT(val_comp(v1, v2));
     HWY_ASSERT(!val_comp(v2, v2));
     HWY_ASSERT(!val_comp(v2, v1));
+
+    // Verify `MapMutArrowProxy::operator->() const` works on a const proxy
+    // instance, and `HWY_LIFETIME_BOUND` on `operator->()` still permits
+    // binding `const auto&` to the heap-backed `.second` reference member.
+    tree.insert(k1, mapped_type{10});
+    const auto arrow = tree.begin().operator->();
+    arrow->second = mapped_type{20};
+    const auto& val_ref = std::as_const(tree).begin()->second;
+    HWY_ASSERT_EQ(val_ref, mapped_type{20});
   } else {
+    // Set arrow proxy (`SetConstRef::operator->()`) must return `const KeyT*`.
+    using SetIt = typename TreeT::iterator;
+    using SetPtrT = decltype(std::declval<SetIt>().operator->().operator->());
+    static_assert(std::is_const_v<std::remove_pointer_t<SetPtrT>>);
+
     HWY_ASSERT(val_comp(k1, k2));
     HWY_ASSERT(!val_comp(k2, k2));
     HWY_ASSERT(!val_comp(k2, k1));
@@ -1969,7 +2000,13 @@ void DoEraseIteratorTest() {
     }
   };
 
-  const size_t n = HWY_BTREE_SWEEP_ALL ? size_t{100000} : AdjustedReps(4000);
+  // Ensure at least two leaves even under AdjustedReps's 1/32 RVV scaling:
+  // a single 8-bit delta leaf holds at most 256 unique keys (range <= 255),
+  // and a 16-bit delta leaf holds at most 246 keys, so n >= 600 (max_val 750,
+  // ~413 unique keys) guarantees a multi-leaf tree for both dense and sparse.
+  const size_t n = HWY_BTREE_SWEEP_ALL
+                       ? size_t{100000}
+                       : HWY_MAX(AdjustedReps(4000), size_t{600});
   const uint64_t sparse_max =
       (sizeof(key_type) == 4) ? std::min<uint64_t>(n * 100000ULL, 2000000000ULL)
                               : n * 100000ULL;

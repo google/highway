@@ -173,7 +173,9 @@
 #define HWY_HAS_ATTRIBUTE(name) 0
 #endif
 
-#ifdef __has_cpp_attribute
+// Require `__cplusplus`: GCC <= 12 defines `__has_cpp_attribute` in C mode too,
+// where scoped names (`clang::...`) fail to parse, and Clang had LLVM PR23435.
+#if defined(__cplusplus) && defined(__has_cpp_attribute)
 #define HWY_HAS_CPP_ATTRIBUTE(name) __has_cpp_attribute(name)
 #else
 #define HWY_HAS_CPP_ATTRIBUTE(name) 0
@@ -448,7 +450,8 @@
 #elif HWY_ARCH_PPC || HWY_ARCH_S390X || HWY_ARCH_ARM_V7 || HWY_ARCH_ARM_OLD
 #define HWY_ARCH_MAX_BYTES 16
 #else
-#error "Missing case for HWY_ARCH_*"
+// Unknown platform, assume HWY_EMU128.
+#define HWY_ARCH_MAX_BYTES 16
 #endif
 
 //------------------------------------------------------------------------------

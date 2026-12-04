@@ -37,7 +37,7 @@ namespace hwy {
 // object. Offsets passed to `Read` are relative to `begin`.
 class HWY_IO_DLLEXPORT FileView : public detail::ClosableFile {
  public:
-  FileView(const File& file, uint64_t begin, uint64_t size)
+  FileView(const File& file HWY_LIFETIME_BOUND, uint64_t begin, uint64_t size)
       : file_(file), begin_(begin), size_(size) {}
   // Prevent binding `file_` to a temporary `File` that dies at the semicolon.
   FileView(const File&&, uint64_t, uint64_t) = delete;
@@ -62,7 +62,8 @@ class HWY_IO_DLLEXPORT FileView : public detail::ClosableFile {
 
   Status Read(uint64_t offset, Span<uint8_t> to) const override;
 
-  Span<const uint8_t> MaybeSpan(uint64_t offset, size_t size) const override;
+  Span<const uint8_t> MaybeSpan(uint64_t offset,
+                                size_t size) const HWY_LIFETIME_BOUND override;
 
   // OS mmap requires page/64 KiB alignment, so only in-memory views are mapped;
   // otherwise returns `Status::kUnimplemented`. Views are coherent with writes

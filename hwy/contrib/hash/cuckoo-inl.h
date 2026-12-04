@@ -58,22 +58,23 @@ namespace hwy {
 namespace HWY_NAMESPACE {
 
 template <typename V>
-HWY_INLINE auto GetRaw(V& v, int) -> decltype(v.raw)& {
+HWY_INLINE auto GetRaw(V& v HWY_LIFETIME_BOUND, int) -> decltype(v.raw)& {
   return v.raw;
 }
 
 template <typename V>
-HWY_INLINE auto GetRaw(const V& v, int) -> const decltype(v.raw)& {
+HWY_INLINE auto GetRaw(const V& v HWY_LIFETIME_BOUND,
+                       int) -> const decltype(v.raw)& {
   return v.raw;
 }
 
 template <typename V>
-HWY_INLINE V& GetRaw(V& v, ...) {
+HWY_INLINE V& GetRaw(V& v HWY_LIFETIME_BOUND, ...) {
   return v;
 }
 
 template <typename V>
-HWY_INLINE const V& GetRaw(const V& v, ...) {
+HWY_INLINE const V& GetRaw(const V& v HWY_LIFETIME_BOUND, ...) {
   return v;
 }
 
@@ -219,21 +220,25 @@ class CuckooTableT {
   static constexpr size_t kLogBucketSize = Traits::kLogBucketSize;
 
   bool IsEmpty() const { return config_.NumKeys() == 0; }
-  const CuckooConfigT<Traits>& GetConfig() const { return config_; }
+  const CuckooConfigT<Traits>& GetConfig() const HWY_LIFETIME_BOUND {
+    return config_;
+  }
 
   size_t AllocatedBytes() const {
     return slots_.size() * sizeof(KeyT) + slots_u16_.size() * sizeof(uint16_t);
   }
 
-  const KeyT* Slots() const { return slots_.data(); }
-  KeyT* MutableSlots() { return slots_.data(); }
+  const KeyT* Slots() const HWY_LIFETIME_BOUND { return slots_.data(); }
+  KeyT* MutableSlots() HWY_LIFETIME_BOUND { return slots_.data(); }
 
   // Returns the number of keys placed in their primary bucket.
   uint32_t NumPrimary() const { return num_primary_; }
 
   // Hash accessors for external use.
-  const HashT& HashPrimary() const { return hash_primary_; }
-  const HashT& HashSecondary() const { return hash_secondary_; }
+  const HashT& HashPrimary() const HWY_LIFETIME_BOUND { return hash_primary_; }
+  const HashT& HashSecondary() const HWY_LIFETIME_BOUND {
+    return hash_secondary_;
+  }
 
   // Scalar bucket offset: uses hash to determine bucket index.
   HWY_INLINE size_t PrimaryBucketOffset(KeyT key) const {

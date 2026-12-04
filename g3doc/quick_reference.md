@@ -2123,6 +2123,17 @@ All functions except `Stream` are defined in cache_control.h.
 *   <code>void **Pause**()</code>: when called inside a spin-loop, may reduce
     power consumption.
 
+### Compiler barriers
+
+*   <code>V **Opaque**(V v)</code>: returns `v`, but the compiler no longer
+    knows its value nor how it was computed, hence it cannot recompute `v`, e.g.
+    by re-reading the memory it was loaded from. This ensures that all uses of a
+    loaded vector see the same bytes even if another thread or process modifies
+    the memory concurrently (e.g. untrusted input in a shared memory mapping).
+    These guarantees only hold `#if HWY_HAVE_OPAQUE` (GCC or Clang, including
+    clang-cl, on x86, NEON, SVE, RVV or PPC targets), where `Opaque` is a free
+    empty `asm` statement; otherwise it is only `HWY_FENCE`.
+
 ### Type conversion
 
 *   <code>Vec&lt;D&gt; **BitCast**(D, V)</code>: returns the bits of `V`
