@@ -1835,8 +1835,8 @@ class BTree {
   using Internal = InternalNode<StorageKeyT>;
   using State = BTreeState<KeyT, Leaf>;
 
-  State* state() { return state_; }
-  const State* state() const { return state_; }
+  State* state() HWY_LIFETIME_BOUND { return state_; }
+  const State* state() const HWY_LIFETIME_BOUND { return state_; }
   using key_type = KeyT;
   using value_type = typename Traits::value_type;
   using mapped_type = typename Traits::mapped_type;
@@ -1915,7 +1915,7 @@ class BTree {
       }
     }
 
-    const_iterator& operator++() {
+    const_iterator& operator++() HWY_LIFETIME_BOUND {
       if (HWY_UNLIKELY(leaf_ == nullptr)) return *this;
       slot_++;
       if (HWY_UNLIKELY(slot_ >= leaf_->NumKeys())) {
@@ -1932,7 +1932,7 @@ class BTree {
       return tmp;
     }
 
-    const_iterator& operator--() {
+    const_iterator& operator--() HWY_LIFETIME_BOUND {
       if (HWY_UNLIKELY(leaf_ == nullptr)) {
         leaf_ = last_leaf_;
         slot_ = (leaf_ != nullptr) ? leaf_->NumKeys() - 1 : 0;
@@ -2004,7 +2004,7 @@ class BTree {
       }
     }
 
-    iterator& operator++() {
+    iterator& operator++() HWY_LIFETIME_BOUND {
       const_iterator::operator++();
       return *this;
     }
@@ -2015,7 +2015,7 @@ class BTree {
       return tmp;
     }
 
-    iterator& operator--() {
+    iterator& operator--() HWY_LIFETIME_BOUND {
       const_iterator::operator--();
       return *this;
     }
@@ -2057,7 +2057,7 @@ class BTree {
       return tmp.operator->();
     }
 
-    const_reverse_iterator& operator++() {
+    const_reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -2066,7 +2066,7 @@ class BTree {
       --current_;
       return tmp;
     }
-    const_reverse_iterator& operator--() {
+    const_reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -2098,8 +2098,7 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapMutArrowProxy, SetConstRef>;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND)
-        : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND) : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -2113,7 +2112,7 @@ class BTree {
       return tmp.operator->();
     }
 
-    reverse_iterator& operator++() {
+    reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -2122,7 +2121,7 @@ class BTree {
       --current_;
       return tmp;
     }
-    reverse_iterator& operator--() {
+    reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -2446,33 +2445,33 @@ class BTree {
   }
 
   // Returns const_iterator to key if found, or end() otherwise.
-  HWY_INLINE const_iterator find(KeyT key) const {
+  HWY_INLINE const_iterator find(KeyT key) const HWY_LIFETIME_BOUND {
     return FindInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
   // Returns iterator to key if found, or end() otherwise.
-  HWY_INLINE iterator find(KeyT key) {
+  HWY_INLINE iterator find(KeyT key) HWY_LIFETIME_BOUND {
     return FindInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
   // Returns const_iterator to the first key >= target, or end() if all keys <
   // target.
-  HWY_INLINE const_iterator lower_bound(KeyT target) const {
+  HWY_INLINE const_iterator lower_bound(KeyT target) const HWY_LIFETIME_BOUND {
     return LowerBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
   // Returns iterator to the first key >= target, or end() if all keys < target.
-  HWY_INLINE iterator lower_bound(KeyT target) {
+  HWY_INLINE iterator lower_bound(KeyT target) HWY_LIFETIME_BOUND {
     return LowerBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
   // Returns an iterator to the first key that is > target, or end() if none.
-  HWY_INLINE const_iterator upper_bound(KeyT target) const {
+  HWY_INLINE const_iterator upper_bound(KeyT target) const HWY_LIFETIME_BOUND {
     return UpperBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
   // Returns an iterator to the first key that is > target, or end() if none.
-  HWY_INLINE iterator upper_bound(KeyT target) {
+  HWY_INLINE iterator upper_bound(KeyT target) HWY_LIFETIME_BOUND {
     return UpperBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
@@ -2711,7 +2710,7 @@ class BTree {
 
   // Inserts a key into the Set. Returns pair of (iterator, bool_inserted).
   template <bool IsMap = Traits::kIsMap, typename = std::enable_if_t<!IsMap>>
-  std::pair<iterator, bool> insert(KeyT key) {
+  std::pair<iterator, bool> insert(KeyT key) HWY_LIFETIME_BOUND {
     return InsertSetInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
@@ -2719,7 +2718,8 @@ class BTree {
   // bool_inserted).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> insert(const std::pair<KeyT, V>& kv) {
+  std::pair<iterator, bool> insert(const std::pair<KeyT, V>& kv)
+      HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(kv.first),
                              static_cast<mapped_type>(kv.second),
                              /*assign_if_exists=*/false);
@@ -2729,7 +2729,8 @@ class BTree {
   // bool_inserted).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> insert(KeyT key, const V& value) {
+  std::pair<iterator, bool> insert(KeyT key,
+                                   const V& value) HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(key),
                              static_cast<mapped_type>(value),
                              /*assign_if_exists=*/false);
@@ -2738,7 +2739,8 @@ class BTree {
   // Inserts a key-value pair or updates existing key's value.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> insert_or_assign(KeyT key, const V& value) {
+  std::pair<iterator, bool> insert_or_assign(KeyT key, const V& value)
+      HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(key),
                              static_cast<mapped_type>(value),
                              /*assign_if_exists=*/true);
@@ -2747,21 +2749,22 @@ class BTree {
   // Emplaces a key-value pair into the Map (does not overwrite if key exists).
   template <typename V = mapped_type, typename... Args,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> emplace(KeyT key, Args&&... args) {
+  std::pair<iterator, bool> emplace(KeyT key,
+                                    Args&&... args) HWY_LIFETIME_BOUND {
     return insert(key, V(std::forward<Args>(args)...));
   }
 
   // Emplaces a key into the Set.
   template <typename... Args, bool IsMap = Traits::kIsMap,
             typename = std::enable_if_t<!IsMap>>
-  std::pair<iterator, bool> emplace(Args&&... args) {
+  std::pair<iterator, bool> emplace(Args&&... args) HWY_LIFETIME_BOUND {
     return insert(KeyT(std::forward<Args>(args)...));
   }
 
   // Inserts a key into the Set using `hint` as a suggestion for the insertion
   // position. Returns an iterator to the inserted or existing element.
   template <bool IsMap = Traits::kIsMap, typename = std::enable_if_t<!IsMap>>
-  iterator insert(const_iterator hint, KeyT key) {
+  iterator insert(const_iterator hint, KeyT key) HWY_LIFETIME_BOUND {
     return InsertHintSetInternal(hint, KeyCodec<KeyT>::ToStorage(key));
   }
 
@@ -2770,7 +2773,8 @@ class BTree {
   // element.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator insert(const_iterator hint, const std::pair<KeyT, V>& kv) {
+  iterator insert(const_iterator hint,
+                  const std::pair<KeyT, V>& kv) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(kv.first),
                                  static_cast<mapped_type>(kv.second),
                                  /*assign_if_exists=*/false);
@@ -2781,7 +2785,8 @@ class BTree {
   // element.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator insert(const_iterator hint, KeyT key, const V& value) {
+  iterator insert(const_iterator hint, KeyT key,
+                  const V& value) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(key),
                                  static_cast<mapped_type>(value),
                                  /*assign_if_exists=*/false);
@@ -2791,7 +2796,8 @@ class BTree {
   // as a suggestion for the insertion position.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator insert_or_assign(const_iterator hint, KeyT key, const V& value) {
+  iterator insert_or_assign(const_iterator hint, KeyT key,
+                            const V& value) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(key),
                                  static_cast<mapped_type>(value),
                                  /*assign_if_exists=*/true);
@@ -2801,21 +2807,23 @@ class BTree {
   // key exists).
   template <typename V = mapped_type, typename... Args,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator emplace_hint(const_iterator hint, KeyT key, Args&&... args) {
+  iterator emplace_hint(const_iterator hint, KeyT key,
+                        Args&&... args) HWY_LIFETIME_BOUND {
     return insert(hint, key, V(std::forward<Args>(args)...));
   }
 
   // Emplaces a key into the Set using `hint`.
   template <typename... Args, bool IsMap = Traits::kIsMap,
             typename = std::enable_if_t<!IsMap>>
-  iterator emplace_hint(const_iterator hint, Args&&... args) {
+  iterator emplace_hint(const_iterator hint,
+                        Args&&... args) HWY_LIFETIME_BOUND {
     return insert(hint, KeyT(std::forward<Args>(args)...));
   }
 
   // Subscript operator for Map: inserts default value if key not present.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  V& operator[](KeyT key) {
+  V& operator[](KeyT key) HWY_LIFETIME_BOUND {
     auto res = insert(key, V{});
     return res.first.leaf()->Values()[res.first.slot()];
   }
@@ -2823,7 +2831,7 @@ class BTree {
   // Bounds-checked value accessor (const).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  const V& at(KeyT key) const {
+  const V& at(KeyT key) const HWY_LIFETIME_BOUND {
     auto it = find(key);
     if (it == end()) {
       HWY_ABORT("BTreeMap::at: key not found");
@@ -2834,7 +2842,7 @@ class BTree {
   // Bounds-checked value accessor (mutable).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  V& at(KeyT key) {
+  V& at(KeyT key) HWY_LIFETIME_BOUND {
     auto it = find(key);
     if (it == end()) {
       HWY_ABORT("BTreeMap::at: key not found");
@@ -2845,14 +2853,14 @@ class BTree {
   // Fast direct value pointer lookup without iterator construction (const).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  const V* FindValue(KeyT key) const {
+  HWY_INLINE const V* FindValue(KeyT key) const HWY_LIFETIME_BOUND {
     return FindValueInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
   // Fast direct value pointer lookup without iterator construction (mutable).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  V* FindValue(KeyT key) {
+  HWY_INLINE V* FindValue(KeyT key) HWY_LIFETIME_BOUND {
     return FindValueInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
@@ -2869,7 +2877,7 @@ class BTree {
   //   }
   // Cost is one additional root-to-leaf descent to re-locate the successor,
   // because erasing may merge or free the leaf that `pos` pointed into.
-  iterator erase(const_iterator pos) {
+  iterator erase(const_iterator pos) HWY_LIFETIME_BOUND {
     HWY_DASSERT(pos.leaf() != nullptr && pos.slot() < pos.leaf()->NumKeys());
     const StorageKeyT key = GetLeafKey(pos.leaf(), pos.slot());
     const size_t erased = EraseInternal(key);
@@ -2907,31 +2915,37 @@ class BTree {
     return num_leaves * sizeof(Leaf) + num_internals * sizeof(Internal);
   }
 
-  iterator begin() {
+  iterator begin() HWY_LIFETIME_BOUND {
     return iterator(state_->first_leaf_, 0, state_->last_leaf_);
   }
-  iterator end() { return iterator(nullptr, 0, state_->last_leaf_); }
-  const_iterator begin() const {
+  iterator end() HWY_LIFETIME_BOUND {
+    return iterator(nullptr, 0, state_->last_leaf_);
+  }
+  const_iterator begin() const HWY_LIFETIME_BOUND {
     return const_iterator(state_->first_leaf_, 0, state_->last_leaf_);
   }
-  const_iterator end() const {
+  const_iterator end() const HWY_LIFETIME_BOUND {
     return const_iterator(nullptr, 0, state_->last_leaf_);
   }
-  const_iterator cbegin() const { return begin(); }
-  const_iterator cend() const { return end(); }
+  const_iterator cbegin() const HWY_LIFETIME_BOUND { return begin(); }
+  const_iterator cend() const HWY_LIFETIME_BOUND { return end(); }
 
-  reverse_iterator rbegin() { return reverse_iterator(end()); }
-  reverse_iterator rend() { return reverse_iterator(begin()); }
-  const_reverse_iterator rbegin() const {
+  reverse_iterator rbegin() HWY_LIFETIME_BOUND {
+    return reverse_iterator(end());
+  }
+  reverse_iterator rend() HWY_LIFETIME_BOUND {
+    return reverse_iterator(begin());
+  }
+  const_reverse_iterator rbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(end());
   }
-  const_reverse_iterator rend() const {
+  const_reverse_iterator rend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(begin());
   }
-  const_reverse_iterator crbegin() const {
+  const_reverse_iterator crbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(cend());
   }
-  const_reverse_iterator crend() const {
+  const_reverse_iterator crend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(cbegin());
   }
 

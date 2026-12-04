@@ -184,7 +184,7 @@ class HWY_ATTR_OWNER BTreeSet {
     }
     auto operator->() const { return SetConstRef{operator*()}; }
 
-    const_iterator& operator++() {
+    const_iterator& operator++() HWY_LIFETIME_BOUND {
       if (HWY_UNLIKELY(leaf_ == nullptr)) return *this;
       slot_++;
       if (HWY_UNLIKELY(slot_ >= leaf_->NumKeys())) {
@@ -201,7 +201,7 @@ class HWY_ATTR_OWNER BTreeSet {
       return tmp;
     }
 
-    const_iterator& operator--() {
+    const_iterator& operator--() HWY_LIFETIME_BOUND {
       if (HWY_UNLIKELY(leaf_ == nullptr)) {
         leaf_ = last_leaf_;
         slot_ = (leaf_ != nullptr) ? leaf_->NumKeys() - 1 : 0;
@@ -258,7 +258,7 @@ class HWY_ATTR_OWNER BTreeSet {
     }
     auto operator->() const { return SetConstRef{operator*()}; }
 
-    iterator& operator++() {
+    iterator& operator++() HWY_LIFETIME_BOUND {
       const_iterator::operator++();
       return *this;
     }
@@ -269,7 +269,7 @@ class HWY_ATTR_OWNER BTreeSet {
       return tmp;
     }
 
-    iterator& operator--() {
+    iterator& operator--() HWY_LIFETIME_BOUND {
       const_iterator::operator--();
       return *this;
     }
@@ -312,7 +312,7 @@ class HWY_ATTR_OWNER BTreeSet {
       return tmp.operator->();
     }
 
-    const_reverse_iterator& operator++() {
+    const_reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -321,7 +321,7 @@ class HWY_ATTR_OWNER BTreeSet {
       --current_;
       return tmp;
     }
-    const_reverse_iterator& operator--() {
+    const_reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -353,8 +353,7 @@ class HWY_ATTR_OWNER BTreeSet {
     using pointer = SetConstRef;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND)
-        : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND) : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -368,7 +367,7 @@ class HWY_ATTR_OWNER BTreeSet {
       return tmp.operator->();
     }
 
-    reverse_iterator& operator++() {
+    reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -377,7 +376,7 @@ class HWY_ATTR_OWNER BTreeSet {
       --current_;
       return tmp;
     }
-    reverse_iterator& operator--() {
+    reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -525,8 +524,8 @@ class HWY_ATTR_OWNER BTreeSet {
     return iterator(res.first, res.second, state_.last_leaf_);
   }
   template <typename... Args>
-  iterator emplace_hint(const_iterator hint, Args&&... args)
-      HWY_LIFETIME_BOUND {
+  iterator emplace_hint(const_iterator hint,
+                        Args&&... args) HWY_LIFETIME_BOUND {
     return insert(hint, KeyT(std::forward<Args>(args)...));
   }
   // Erases `key` if present. Returns the number of elements erased (0 or 1).

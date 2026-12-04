@@ -153,7 +153,8 @@ std::pair<const TreeLeaf*, size_t> MapFindImpl(const TreeState* state,
 
 const BTREE_VALUE_T* MapFindValueImpl(const TreeState* state, BTREE_KEY_T key) {
   TreeEngine tree(const_cast<TreeState*>(state));
-  return tree.FindValue(key);
+  auto it = tree.find(key);
+  return it.leaf() != nullptr ? it.leaf()->Values() + it.slot() : nullptr;
 }
 
 void MapInsertImpl(TreeState* state, BTREE_KEY_T key,

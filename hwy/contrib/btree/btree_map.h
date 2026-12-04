@@ -242,7 +242,7 @@ class HWY_ATTR_OWNER BTreeMap {
     }
     auto operator->() const { return MapConstArrowProxy{operator*()}; }
 
-    const_iterator& operator++() {
+    const_iterator& operator++() HWY_LIFETIME_BOUND {
       if (HWY_UNLIKELY(leaf_ == nullptr)) return *this;
       slot_++;
       if (HWY_UNLIKELY(slot_ >= leaf_->NumKeys())) {
@@ -259,7 +259,7 @@ class HWY_ATTR_OWNER BTreeMap {
       return tmp;
     }
 
-    const_iterator& operator--() {
+    const_iterator& operator--() HWY_LIFETIME_BOUND {
       if (HWY_UNLIKELY(leaf_ == nullptr)) {
         leaf_ = last_leaf_;
         slot_ = (leaf_ != nullptr) ? leaf_->NumKeys() - 1 : 0;
@@ -323,7 +323,7 @@ class HWY_ATTR_OWNER BTreeMap {
     }
     auto operator->() const { return MapMutArrowProxy{operator*()}; }
 
-    iterator& operator++() {
+    iterator& operator++() HWY_LIFETIME_BOUND {
       const_iterator::operator++();
       return *this;
     }
@@ -334,7 +334,7 @@ class HWY_ATTR_OWNER BTreeMap {
       return tmp;
     }
 
-    iterator& operator--() {
+    iterator& operator--() HWY_LIFETIME_BOUND {
       const_iterator::operator--();
       return *this;
     }
@@ -377,7 +377,7 @@ class HWY_ATTR_OWNER BTreeMap {
       return tmp.operator->();
     }
 
-    const_reverse_iterator& operator++() {
+    const_reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -386,7 +386,7 @@ class HWY_ATTR_OWNER BTreeMap {
       --current_;
       return tmp;
     }
-    const_reverse_iterator& operator--() {
+    const_reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -418,8 +418,7 @@ class HWY_ATTR_OWNER BTreeMap {
     using pointer = MapMutArrowProxy;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND)
-        : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND) : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -433,7 +432,7 @@ class HWY_ATTR_OWNER BTreeMap {
       return tmp.operator->();
     }
 
-    reverse_iterator& operator++() {
+    reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -442,7 +441,7 @@ class HWY_ATTR_OWNER BTreeMap {
       --current_;
       return tmp;
     }
-    reverse_iterator& operator--() {
+    reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -626,8 +625,8 @@ class HWY_ATTR_OWNER BTreeMap {
     return insert(kv.first, kv.second);
   }
   template <typename... Args>
-  std::pair<iterator, bool> emplace(KeyT key, Args&&... args)
-      HWY_LIFETIME_BOUND {
+  std::pair<iterator, bool> emplace(KeyT key,
+                                    Args&&... args) HWY_LIFETIME_BOUND {
     return insert(key, ValueT(std::forward<Args>(args)...));
   }
   std::pair<iterator, bool> insert_or_assign(KeyT key, const ValueT& value)
@@ -641,8 +640,8 @@ class HWY_ATTR_OWNER BTreeMap {
   // Inserts key and value using `hint` as a suggestion for the insertion
   // position. Returns an iterator to the inserted or existing element. If an
   // insertion occurs, all other iterators are invalidated.
-  iterator insert(const_iterator hint, KeyT key, const ValueT& value)
-      HWY_LIFETIME_BOUND {
+  iterator insert(const_iterator hint, KeyT key,
+                  const ValueT& value) HWY_LIFETIME_BOUND {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key), s_val,
@@ -654,12 +653,12 @@ class HWY_ATTR_OWNER BTreeMap {
     return insert(hint, kv.first, kv.second);
   }
   template <typename... Args>
-  iterator emplace_hint(const_iterator hint, KeyT key, Args&&... args)
-      HWY_LIFETIME_BOUND {
+  iterator emplace_hint(const_iterator hint, KeyT key,
+                        Args&&... args) HWY_LIFETIME_BOUND {
     return insert(hint, key, ValueT(std::forward<Args>(args)...));
   }
-  iterator insert_or_assign(const_iterator hint, KeyT key, const ValueT& value)
-      HWY_LIFETIME_BOUND {
+  iterator insert_or_assign(const_iterator hint, KeyT key,
+                            const ValueT& value) HWY_LIFETIME_BOUND {
     StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
                                     KeyCodec<KeyT>::ToStorage(key), s_val,
