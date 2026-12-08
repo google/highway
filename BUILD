@@ -1384,6 +1384,15 @@ filegroup(
     srcs = glob(["hwy/contrib/testdata/*"]),
 )
 
+# Numeric, binary, and multilingual UTF-8 inputs (raw arrays, audio, weights,
+# executables, UTF-8 text). Separate from `testdata` because tools treat that
+# directory as the baseline corpus. The glob does not include the scripts and
+# docs in numeric/provenance/.
+filegroup(
+    name = "testdata_numeric",
+    srcs = glob(["hwy/contrib/testdata/numeric/*"]),
+)
+
 cc_test(
     name = "iguana_bench",
     size = "medium",
