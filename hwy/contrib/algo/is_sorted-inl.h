@@ -62,31 +62,54 @@ bool IsSorted(D d, const T* HWY_RESTRICT in, size_t count, const Comp& comp) {
   const size_t num_pairs = count - 1;
 
   size_t i = 0;
-  if (HWY_LIKELY(num_pairs >= 2 * N)) {
-    for (; i <= num_pairs - 2 * N; i += 2 * N) {
-      const Mask<D> bad0 = comp(d, LoadU(d, in + i + 1), LoadU(d, in + i));
-      const Mask<D> bad1 =
-          comp(d, LoadU(d, in + i + N + 1), LoadU(d, in + i + N));
-      if (HWY_UNLIKELY(!AllFalse(d, Or(bad0, bad1)))) return false;
+#if HWY_ARCH_X86 && HWY_TARGET <= HWY_AVX3
+  // On 64-byte AVX-512 vectors with 32/64-bit lanes, CombineSlideDownLanes<1>
+  // maps to a single valignd/valignq instruction, halving load-port traffic
+  // and avoiding cache-line-splitting offset-by-1 loads.
+  if constexpr (sizeof(T) >= 4 && HWY_MAX_LANES_D(D) * sizeof(T) >= 64) {
+    if (HWY_LIKELY(count >= 3 * N)) {
+      Vec<D> v0 = LoadU(d, in);
+      for (; i + 3 * N <= count; i += 2 * N) {
+        const Vec<D> v1 = LoadU(d, in + i + N);
+        const Vec<D> v2 = LoadU(d, in + i + 2 * N);
+        const Mask<D> bad0 = comp(d, CombineSlideDownLanes<1>(d, v1, v0), v0);
+        const Mask<D> bad1 = comp(d, CombineSlideDownLanes<1>(d, v2, v1), v1);
+        if (HWY_UNLIKELY(!AllFalse(d, Or(bad0, bad1)))) return false;
+        v0 = v2;
+      }
+    }
+  } else
+#endif
+  {
+    if (HWY_LIKELY(num_pairs >= 2 * N)) {
+      for (; i <= num_pairs - 2 * N; i += 2 * N) {
+        const Mask<D> bad0 = comp(d, LoadU(d, in + i + 1), LoadU(d, in + i));
+        const Mask<D> bad1 =
+            comp(d, LoadU(d, in + i + N + 1), LoadU(d, in + i + N));
+        if (HWY_UNLIKELY(!AllFalse(d, Or(bad0, bad1)))) return false;
+      }
     }
   }
 
-  size_t remaining = num_pairs - i;
-  if (remaining >= N) {
+  for (; i + N < num_pairs; i += N) {
     const Mask<D> bad = comp(d, LoadU(d, in + i + 1), LoadU(d, in + i));
-    if (!AllFalse(d, bad)) return false;
-    i += N;
-    remaining -= N;
+    if (HWY_UNLIKELY(!AllFalse(d, bad))) return false;
   }
 
-  HWY_DASSERT(remaining < N);
-  if (remaining != 0) {
-    // LoadN zero-pads the upper lanes; mask them out so that the result only
-    // depends on the `remaining` valid pairs, whatever `comp` may be.
-    const Mask<D> valid = FirstN(d, remaining);
-    const Mask<D> bad = comp(d, LoadN(d, in + i + 1, remaining),
-                             LoadN(d, in + i, remaining));
-    if (!AllFalse(d, And(valid, bad))) return false;
+  if (i < num_pairs) {
+    if (HWY_LIKELY(num_pairs >= N)) {
+      // Overlapping full-vector check avoids masked LoadN when count > N.
+      const size_t last = num_pairs - N;
+      const Mask<D> bad = comp(d, LoadU(d, in + last + 1), LoadU(d, in + last));
+      if (HWY_UNLIKELY(!AllFalse(d, bad))) return false;
+    } else {
+      // LoadN zero-pads the upper lanes; mask them out so that the result only
+      // depends on the `num_pairs` valid pairs, whatever `comp` may be.
+      const Mask<D> valid = FirstN(d, num_pairs);
+      const Mask<D> bad =
+          comp(d, LoadN(d, in + 1, num_pairs), LoadN(d, in, num_pairs));
+      if (!AllFalse(d, And(valid, bad))) return false;
+    }
   }
 
   return true;

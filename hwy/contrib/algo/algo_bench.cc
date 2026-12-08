@@ -30,6 +30,7 @@
 // After foreach_target
 #include "hwy/contrib/algo/find-inl.h"
 #include "hwy/contrib/algo/copy-inl.h"
+#include "hwy/contrib/algo/is_sorted-inl.h"
 #include "hwy/tests/test_util-inl.h"
 #include "hwy/nanobenchmark.h"
 #include "hwy/timer.h"
@@ -48,6 +49,7 @@ constexpr bool kBenchAllUnique = false;
 constexpr bool kBenchCopyIf = false;
 constexpr bool kBenchMismatch = false;
 constexpr bool kBenchRemoveIf = false;
+constexpr bool kBenchIsSorted = false;
 
 // in a single benchmark run, take the mean of inner_reps = min(kInnerRepsMax, max(kElemsPerInnerRep / size, 3))
 // and such runs: kOuterReps
@@ -382,6 +384,41 @@ struct BenchRemoveIf {
   }
 };
 
+// First p% of the array is non-decreasing; if p < 100, places a descent at p%.
+struct SortedPrefix {
+  static constexpr const char* kName = "sorted-prefix";
+  static void PrintParam(size_t p) { printf("%14zu%%", p); }
+  static constexpr const size_t kParams[] = {25, 50, 75, 100};
+  template <class T, size_t kNumBuffers>
+  void operator()(Ctx<SortedPrefix>& ctx, std::array<T*, kNumBuffers> buffers,
+                  size_t p) const {
+    const size_t n = ctx.size;
+    for (size_t i = 0; i < n; ++i) {
+      buffers[0][i] = static_cast<T>(i * 100 / n);
+    }
+    if (p < 100 && n >= 2) {
+      const size_t idx = HWY_MAX(size_t{1}, n * p / 100);
+      if (idx < n) {
+        buffers[0][idx - 1] = static_cast<T>(101);
+        buffers[0][idx] = static_cast<T>(0);
+      }
+    }
+  }
+  size_t ElemsProcessed(size_t n, size_t p) const { return n * p / 100; }
+};
+
+struct BenchIsSorted {
+  static constexpr bool kBench8 = true;
+  static constexpr const char* kName = "IsSorted";
+  static constexpr const size_t kNumBuffers = 1;
+
+  template <class Gen, class T>
+  size_t operator()(Ctx<Gen>& ctx, std::array<T*, kNumBuffers>& buffers) const {
+    const ScalableTag<T> d;
+    return static_cast<size_t>(IsSorted(d, buffers[0], ctx.size));
+  }
+};
+
 template<typename Func, typename Gen>
 void RunAllSizes(Func func, Gen gen, const std::vector<size_t>& sizes, BenchSummary& summary) {
   for (size_t size : sizes) {
@@ -414,6 +451,11 @@ HWY_NOINLINE void BenchAll() {
   if (kBenchRemoveIf) {
     BenchSummary summary;
     RunAllSizes(BenchRemoveIf{}, RandomDensity01{}, sizes, summary);
+    summary.Print();
+  }
+  if (kBenchIsSorted) {
+    BenchSummary summary;
+    RunAllSizes(BenchIsSorted{}, SortedPrefix{}, sizes, summary);
     summary.Print();
   }
 }
