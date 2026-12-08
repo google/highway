@@ -70,6 +70,7 @@ struct TestExpand {
       const size_t misalign = static_cast<size_t>(frac) * N / 4;
 
       auto in_lanes = AllocateAligned<T>(N);
+      GuardedTailArray<T> guarded_in(N);
       auto no_lanes = AllocateAligned<T>(N);
       auto mask_lanes = AllocateAligned<TI>(N);
       auto expected = AllocateAligned<T>(N);
@@ -85,15 +86,20 @@ struct TestExpand {
       // Random input vectors, used in all iterations.
       for (size_t i = 0; i < N; ++i) {
         in_lanes[i] = RandomFiniteValue<T>(&rng);
+        guarded_in[i] = in_lanes[i];
         no_lanes[i] = RandomFiniteValue<T>(&rng);
       }
 
       // Each lane should have a chance of having mask=true.
       for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+        // Alternate between Gt and Eq so inactive upper lanes in partial
+        // vectors are also tested with mask=true (Eq(0, 0) is true).
+        const bool use_eq = (rep & 1) != 0;
         size_t in_pos = 0;
         for (size_t i = 0; i < N; ++i) {
-          mask_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-          if (mask_lanes[i] > 0) {
+          const bool is_true = (Random32(&rng) & 1024) != 0;
+          mask_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
+          if (is_true) {
             const T val = in_lanes[in_pos++];
             expected[i] = val;
             expected_or[i] = val;
@@ -105,8 +111,9 @@ struct TestExpand {
 
         const auto in = Load(d, in_lanes.get());
         const auto no = Load(d, no_lanes.get());
+        const auto mask_i = Load(di, mask_lanes.get());
         const auto mask =
-            RebindMask(d, Gt(Load(di, mask_lanes.get()), Zero(di)));
+            RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
         StoreMaskBits(d, mask, bits.get());
 
         // Expand
@@ -117,13 +124,13 @@ struct TestExpand {
 
         // LoadExpand
         ZeroBytes(actual_u, N * sizeof(T));
-        StoreU(LoadExpand(mask, d, in_lanes.get()), d, actual_u);
+        StoreU(LoadExpand(mask, d, guarded_in.get()), d, actual_u);
         CheckExpanded(d, di, "LoadExpand", in_lanes, mask_lanes, expected,
                       actual_u, __LINE__);
 
         // MaskedLoadExpandOr
         ZeroBytes(actual_u, N * sizeof(T));
-        StoreU(MaskedLoadExpandOr(no, mask, d, in_lanes.get()), d, actual_u);
+        StoreU(MaskedLoadExpandOr(no, mask, d, guarded_in.get()), d, actual_u);
         CheckExpanded(d, di, "MaskedLoadExpandOr", in_lanes, mask_lanes,
                       expected_or, actual_u, __LINE__);
       }  // rep

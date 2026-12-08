@@ -42,23 +42,28 @@ struct TestMaskedLoad {
     const Rebind<TI, D> di;
     const size_t N = Lanes(d);
     auto bool_lanes = AllocateAligned<TI>(N);
-    auto lanes = AllocateAligned<T>(N);
-    HWY_ASSERT(bool_lanes && lanes);
+    GuardedTailArray<T> lanes(N);
+    HWY_ASSERT(bool_lanes);
 
     const Vec<D> v = IotaForSpecial(d, 1);
     const Vec<D> v2 = IotaForSpecial(d, 2);
-    Store(v, d, lanes.get());
+    StoreU(v, d, lanes.get());
 
     // Each lane should have a chance of having mask=true.
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      // Alternate between Gt and Eq so inactive upper lanes in partial vectors
+      // are also tested with mask=true (Eq(0, 0) is true in upper lanes).
+      const bool use_eq = (rep & 1) != 0;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
       }
 
       const auto mask_i = Load(di, bool_lanes.get());
-      const auto mask = RebindMask(d, Gt(mask_i, Zero(di)));
-      const auto expected = IfThenElseZero(mask, Load(d, lanes.get()));
-      const auto expected2 = IfThenElse(mask, Load(d, lanes.get()), v2);
+      const auto mask =
+          RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
+      const auto expected = IfThenElseZero(mask, LoadU(d, lanes.get()));
+      const auto expected2 = IfThenElse(mask, LoadU(d, lanes.get()), v2);
       const auto actual = MaskedLoad(mask, d, lanes.get());
       const auto actual2 = MaskedLoadOr(v2, mask, d, lanes.get());
       HWY_ASSERT_VEC_EQ(d, expected, actual);
@@ -81,30 +86,41 @@ struct TestMaskedScatter {
     using VI = Vec<decltype(di)>;
     const size_t N = Lanes(d);
     auto bool_lanes = AllocateAligned<TI>(N);
-    auto lanes = AllocateAligned<T>(N);
-    auto expected = AllocateAligned<T>(N);
-    HWY_ASSERT(bool_lanes && lanes && expected);
+    auto rev_idx = AllocateAligned<TI>(N);
+    auto lanes = AllocateAligned<T>(N + 1);
+    auto expected = AllocateAligned<T>(N + 1);
+    HWY_ASSERT(bool_lanes && rev_idx && lanes && expected);
 
     const Vec<D> v = Iota(d, hwy::Unpredictable1() - 1);
-    Store(v, d, lanes.get());
-
-    const VI indices = Reverse(di, Iota(di, hwy::Unpredictable1() - 1));
+    for (size_t i = 0; i < N; ++i) {
+      rev_idx[i] = static_cast<TI>(i + 1);
+    }
+    // Active lanes have indices N-1..0; inactive upper lanes have index N
+    // (pointing to the sentinel slot since Load zeroes upper lanes).
+    const VI indices =
+        Sub(Set(di, static_cast<TI>(N)), Load(di, rev_idx.get()));
+    const T sentinel = ConvertScalarTo<T>(127);
 
     // Each lane should have a chance of having mask=true.
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      const bool use_eq = (rep & 1) != 0;
       ZeroBytes(expected.get(), N * sizeof(T));
+      expected[N] = sentinel;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-        if (bool_lanes[i]) {
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
+        if (is_true) {
           expected[N - 1 - i] = ConvertScalarTo<T>(i);
         }
       }
 
       const VI mask_i = Load(di, bool_lanes.get());
-      const auto mask = RebindMask(d, Gt(mask_i, Zero(di)));
+      const auto mask =
+          RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
       ZeroBytes(lanes.get(), N * sizeof(T));
+      lanes[N] = sentinel;
       MaskedScatterIndex(v, mask, d, lanes.get(), indices);
-      HWY_ASSERT_VEC_EQ(d, expected.get(), Load(d, lanes.get()));
+      HWY_ASSERT_ARRAY_EQ(expected.get(), lanes.get(), N + 1);
     }
   }
 };
@@ -122,14 +138,20 @@ struct TestScatterIndexN {
     const Rebind<TI, D> di;
     using VI = Vec<decltype(di)>;
     const size_t N = Lanes(d);
-    auto lanes = AllocateAligned<T>(N);
+    auto rev_idx = AllocateAligned<TI>(N);
+    GuardedTailArray<T> lanes(N);
     auto expected = AllocateAligned<T>(N);
-    HWY_ASSERT(lanes && expected);
+    HWY_ASSERT(rev_idx && expected);
 
     const Vec<D> v = Iota(d, hwy::Unpredictable1() - 1);
-    Store(v, d, lanes.get());
 
-    const VI indices = Reverse(di, Iota(di, hwy::Unpredictable1() - 1));
+    for (size_t i = 0; i < N; ++i) {
+      rev_idx[i] = static_cast<TI>(i + 1);
+    }
+    // Active lanes have indices N-1..0; inactive upper lanes have index N
+    // (pointing into the guard page past `lanes`).
+    const VI indices =
+        Sub(Set(di, static_cast<TI>(N)), Load(di, rev_idx.get()));
 
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
       // Choose 1 to N lanes to store
@@ -142,26 +164,32 @@ struct TestScatterIndexN {
 
       ZeroBytes(lanes.get(), N * sizeof(T));
       ScatterIndexN(v, d, lanes.get(), indices, max_lanes_to_store);
-      HWY_ASSERT_VEC_EQ(d, expected.get(), Load(d, lanes.get()));
+      HWY_ASSERT_VEC_EQ(d, expected.get(), LoadU(d, lanes.get()));
     }
 
     // Zero store is just zeroes
     ZeroBytes(expected.get(), N * sizeof(T));
     ZeroBytes(lanes.get(), N * sizeof(T));
     ScatterIndexN(v, d, lanes.get(), indices, 0);
-    HWY_ASSERT_VEC_EQ(d, expected.get(), Load(d, lanes.get()));
+    HWY_ASSERT_VEC_EQ(d, expected.get(), LoadU(d, lanes.get()));
 
-    // Load is clamped at min(N, max_lanes_to_load)
+    // Store is clamped at min(N, max_lanes_to_store)
     auto larger_memory = AllocateAligned<T>(N * 2);
     auto larger_expected = AllocateAligned<T>(N * 2);
     HWY_ASSERT(larger_memory && larger_expected);
-    ZeroBytes(larger_expected.get(), N * sizeof(T) * 2);
+    const T sentinel = ConvertScalarTo<T>(127);
+    ZeroBytes(larger_expected.get(), N * sizeof(T));
+    ZeroBytes(larger_memory.get(), N * sizeof(T));
     for (size_t i = 0; i < N; ++i) {
       larger_expected[N - 1 - i] = ConvertScalarTo<T>(i);
+      larger_expected[N + i] = sentinel;
+      larger_memory[N + i] = sentinel;
     }
-    ZeroBytes(larger_memory.get(), N * sizeof(T));
     ScatterIndexN(v, d, larger_memory.get(), indices, N + 1);
-    HWY_ASSERT_VEC_EQ(d, larger_expected.get(), Load(d, larger_memory.get()));
+    HWY_ASSERT_ARRAY_EQ(larger_expected.get(), larger_memory.get(), N * 2);
+    ZeroBytes(lanes.get(), N * sizeof(T));
+    ScatterIndexN(v, d, lanes.get(), indices, N + 1);
+    HWY_ASSERT_VEC_EQ(d, larger_expected.get(), LoadU(d, lanes.get()));
   }
 };
 
@@ -179,24 +207,34 @@ struct TestMaskedGather {
     using VI = Vec<decltype(di)>;
     const size_t N = Lanes(d);
     auto bool_lanes = AllocateAligned<TI>(N);
-    auto lanes = AllocateAligned<T>(N);
-    HWY_ASSERT(bool_lanes && lanes);
+    auto rev_idx = AllocateAligned<TI>(N);
+    GuardedTailArray<T> lanes(N);
+    HWY_ASSERT(bool_lanes && rev_idx);
 
     const Vec<D> v = Iota(d, hwy::Unpredictable1() - 1);
-    Store(v, d, lanes.get());
+    StoreU(v, d, lanes.get());
 
     const Vec<D> no = Set(d, ConvertScalarTo<T>(2));
 
-    const VI indices = Reverse(di, Iota(di, hwy::Unpredictable1() - 1));
+    for (size_t i = 0; i < N; ++i) {
+      rev_idx[i] = static_cast<TI>(i + 1);
+    }
+    // Active lanes have indices N-1..0; inactive upper lanes have index N
+    // (pointing into the guard page past `lanes`).
+    const VI indices =
+        Sub(Set(di, static_cast<TI>(N)), Load(di, rev_idx.get()));
 
     // Each lane should have a chance of having mask=true.
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      const bool use_eq = (rep & 1) != 0;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = static_cast<TI>((Random32(&rng) & 1024) ? 1 : 0);
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
       }
 
       const VI mask_i = Load(di, bool_lanes.get());
-      const auto mask = RebindMask(d, Gt(mask_i, Zero(di)));
+      const auto mask =
+          RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
       const Vec<D> expected_z = IfThenElseZero(mask, Reverse(d, v));
       const Vec<D> expected_or = IfThenElse(mask, Reverse(d, v), no);
       const Vec<D> actual_z = MaskedGatherIndex(mask, d, lanes.get(), indices);
@@ -221,14 +259,21 @@ struct TestGatherIndexN {
     const Rebind<TI, D> di;
     using VI = Vec<decltype(di)>;
     const size_t N = Lanes(d);
-    auto bool_lanes = AllocateAligned<TI>(N);
-    auto lanes = AllocateAligned<T>(N);
-    HWY_ASSERT(bool_lanes && lanes);
+    auto rev_idx = AllocateAligned<TI>(N);
+    GuardedTailArray<T> lanes(N);
+    HWY_ASSERT(rev_idx);
 
     const Vec<D> v = Iota(d, hwy::Unpredictable1() - 1);
-    Store(v, d, lanes.get());
+    StoreU(v, d, lanes.get());
+    const Vec<D> no = Set(d, ConvertScalarTo<T>(2));
 
-    const VI indices = Reverse(di, Iota(di, hwy::Unpredictable1() - 1));
+    for (size_t i = 0; i < N; ++i) {
+      rev_idx[i] = static_cast<TI>(i + 1);
+    }
+    // Active lanes have indices N-1..0; inactive upper lanes have index N
+    // (pointing into the guard page past `lanes`).
+    const VI indices =
+        Sub(Set(di, static_cast<TI>(N)), Load(di, rev_idx.get()));
 
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
       // Choose 1 to N lanes to load
@@ -238,21 +283,31 @@ struct TestGatherIndexN {
       const auto mask = FirstN(d, max_lanes_to_load);
 
       const Vec<D> expected = IfThenElseZero(mask, Reverse(d, v));
+      const Vec<D> expected_or = IfThenElse(mask, Reverse(d, v), no);
       const Vec<D> actual =
           GatherIndexN(d, lanes.get(), indices, max_lanes_to_load);
+      const Vec<D> actual_or =
+          GatherIndexNOr(no, d, lanes.get(), indices, max_lanes_to_load);
       HWY_ASSERT_VEC_EQ(d, expected, actual);
+      HWY_ASSERT_VEC_EQ(d, expected_or, actual_or);
     }
 
-    // Zero load is just zeroes
+    // Zero load is just zeroes (or `no`)
     const Vec<D> zeroes = Zero(d);
     const Vec<D> actual_zero = GatherIndexN(d, lanes.get(), indices, 0);
+    const Vec<D> actual_zero_or =
+        GatherIndexNOr(no, d, lanes.get(), indices, 0);
     HWY_ASSERT_VEC_EQ(d, zeroes, actual_zero);
+    HWY_ASSERT_VEC_EQ(d, no, actual_zero_or);
 
     // Load is clamped at min(N, max_lanes_to_load)
     const auto clamped_mask = FirstN(d, N);
     const Vec<D> expected_clamped = IfThenElseZero(clamped_mask, Reverse(d, v));
     const Vec<D> actual_clamped = GatherIndexN(d, lanes.get(), indices, N + 1);
+    const Vec<D> actual_clamped_or =
+        GatherIndexNOr(no, d, lanes.get(), indices, N + 1);
     HWY_ASSERT_VEC_EQ(d, expected_clamped, actual_clamped);
+    HWY_ASSERT_VEC_EQ(d, expected_clamped, actual_clamped_or);
   }
 };
 
@@ -268,25 +323,42 @@ struct TestBlendedStore {
     using TI = MakeSigned<T>;  // For mask > 0 comparison
     const Rebind<TI, D> di;
     const size_t N = Lanes(d);
+    const size_t kExtra = HWY_MAX(16 / sizeof(T), Lanes(ScalableTag<T>()));
+    const size_t total = N + kExtra;
     auto bool_lanes = AllocateAligned<TI>(N);
-    auto actual = AllocateAligned<T>(N);
-    auto expected = AllocateAligned<T>(N);
+    auto actual = AllocateAligned<T>(total);
+    auto expected = AllocateAligned<T>(total);
+    GuardedTailArray<T> guarded(N);
     HWY_ASSERT(bool_lanes && actual && expected);
 
     const Vec<D> v = IotaForSpecial(d, 1);
 
     // Each lane should have a chance of having mask=true.
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      // Alternate between Gt and Eq so inactive upper lanes in partial vectors
+      // are also tested with mask=true (Eq(0, 0) is true in upper lanes).
+      const bool use_eq = (rep & 1) != 0;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-        // Re-initialize to something distinct from v[i].
-        actual[i] = ConvertScalarTo<T>(127 - (i & 127));
-        expected[i] = bool_lanes[i] ? ConvertScalarTo<T>(i + 1) : actual[i];
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
+        // Re-initialize to something distinct from v[i] and 0.
+        actual[i] = ConvertScalarTo<T>(1 + (((i + 1) ^ 0x54) & 126));
+        guarded[i] = actual[i];
+        expected[i] = is_true ? ConvertScalarTo<T>(i + 1) : actual[i];
+      }
+      // Sentinel lanes past N must not be modified by BlendedStore.
+      for (size_t i = N; i < total; ++i) {
+        actual[i] = ConvertScalarTo<T>(1 + (((i + 1) ^ 0x54) & 126));
+        expected[i] = actual[i];
       }
 
-      const auto mask = RebindMask(d, Gt(Load(di, bool_lanes.get()), Zero(di)));
+      const auto bools = Load(di, bool_lanes.get());
+      const auto mask =
+          RebindMask(d, use_eq ? Eq(bools, Zero(di)) : Gt(bools, Zero(di)));
       BlendedStore(v, mask, d, actual.get());
-      HWY_ASSERT_VEC_EQ(d, expected.get(), Load(d, actual.get()));
+      HWY_ASSERT_ARRAY_EQ(expected.get(), actual.get(), total);
+      BlendedStore(v, mask, d, guarded.get());
+      HWY_ASSERT_ARRAY_EQ(expected.get(), guarded.get(), N);
     }
   }
 };

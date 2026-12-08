@@ -241,8 +241,8 @@ struct TestScatter {
     auto offsets = AllocateAligned<Offset>(N);  // or indices
     // Scatter into these regions, ensure vector results match scalar
     auto expected = AllocateAligned<T>(range);
-    auto actual = AllocateAligned<T>(range);
-    HWY_ASSERT(values && offsets && expected && actual);
+    GuardedTailArray<T> actual(range);
+    HWY_ASSERT(values && offsets && expected);
 
     // Data to be scattered
     uint8_t* bytes = reinterpret_cast<uint8_t*>(values.get());
@@ -252,17 +252,20 @@ struct TestScatter {
     const Vec<D> data = Load(d, values.get());
 
     for (size_t rep = 0; rep < 100; ++rep) {
-      // Byte offsets
+      // Byte offsets: subtract from max_bytes so inactive upper lanes of
+      // partial vectors point into the guard page past `actual`.
       ZeroBytes(expected.get(), range * sizeof(T));
       ZeroBytes(actual.get(), range * sizeof(T));
       for (size_t i = 0; i < N; ++i) {
         // Must be aligned
-        offsets[i] = static_cast<Offset>((Random32(&rng) % range) * sizeof(T));
-        CopyBytes<sizeof(T)>(
-            values.get() + i,
-            reinterpret_cast<uint8_t*>(expected.get()) + offsets[i]);
+        const Offset off =
+            static_cast<Offset>((Random32(&rng) % range) * sizeof(T));
+        offsets[i] = static_cast<Offset>(max_bytes) - off;
+        CopyBytes<sizeof(T)>(values.get() + i,
+                             reinterpret_cast<uint8_t*>(expected.get()) + off);
       }
-      const auto voffsets = Load(d_offsets, offsets.get());
+      const auto voffsets = Sub(Set(d_offsets, static_cast<Offset>(max_bytes)),
+                                Load(d_offsets, offsets.get()));
       ScatterOffset(data, d, actual.get(), voffsets);
       if (!BytesEqual(expected.get(), actual.get(), max_bytes)) {
         Print(d, "Data", data);
@@ -270,14 +273,17 @@ struct TestScatter {
         HWY_ASSERT(false);
       }
 
-      // Indices
+      // Indices: subtract from range so inactive upper lanes point into the
+      // guard page past `actual`.
       ZeroBytes(expected.get(), range * sizeof(T));
       ZeroBytes(actual.get(), range * sizeof(T));
       for (size_t i = 0; i < N; ++i) {
-        offsets[i] = static_cast<Offset>(Random32(&rng) % range);
-        CopyBytes<sizeof(T)>(values.get() + i, &expected[size_t(offsets[i])]);
+        const Offset idx = static_cast<Offset>(Random32(&rng) % range);
+        offsets[i] = static_cast<Offset>(range) - idx;
+        CopyBytes<sizeof(T)>(values.get() + i, &expected[size_t(idx)]);
       }
-      const auto vindices = Load(d_offsets, offsets.get());
+      const auto vindices = Sub(Set(d_offsets, static_cast<Offset>(range)),
+                                Load(d_offsets, offsets.get()));
       ScatterIndex(data, d, actual.get(), vindices);
       if (!BytesEqual(expected.get(), actual.get(), max_bytes)) {
         Print(d, "Data", data);
@@ -302,11 +308,11 @@ struct TestGather {
     const size_t max_bytes = range * sizeof(T);  // upper bound on offset
 
     RandomState rng;
-    auto values = AllocateAligned<T>(range);
+    GuardedTailArray<T> values(range);
     auto expected = AllocateAligned<T>(N);
     auto offsets = AllocateAligned<Offset>(N);
     auto indices = AllocateAligned<Offset>(N);
-    HWY_ASSERT(values && expected && offsets && indices);
+    HWY_ASSERT(expected && offsets && indices);
 
     // Data to be gathered from
     uint8_t* bytes = reinterpret_cast<uint8_t*>(values.get());
@@ -315,25 +321,34 @@ struct TestGather {
     }
 
     for (size_t rep = 0; rep < 100; ++rep) {
-      // Offsets
-      for (size_t i = 0; i < N; ++i) {
-        // Must be aligned
-        offsets[i] = static_cast<Offset>((Random32(&rng) % range) * sizeof(T));
-        CopyBytes<sizeof(T)>(bytes + offsets[i], &expected[i]);
-      }
-
       const Rebind<Offset, D> d_offset;
       const T* base = values.get();
-      auto actual = GatherOffset(d, base, Load(d_offset, offsets.get()));
+
+      // Offsets: subtract from max_bytes so inactive upper lanes of partial
+      // vectors point into the guard page past `values`.
+      for (size_t i = 0; i < N; ++i) {
+        // Must be aligned
+        const Offset off =
+            static_cast<Offset>((Random32(&rng) % range) * sizeof(T));
+        offsets[i] = static_cast<Offset>(max_bytes) - off;
+        CopyBytes<sizeof(T)>(bytes + off, &expected[i]);
+      }
+      const auto voffsets = Sub(Set(d_offset, static_cast<Offset>(max_bytes)),
+                                Load(d_offset, offsets.get()));
+      auto actual = GatherOffset(d, base, voffsets);
       HWY_ASSERT_VEC_EQ(d, expected.get(), actual);
 
-      // Indices
+      // Indices: subtract from range so inactive upper lanes point into the
+      // guard page past `values`.
       for (size_t i = 0; i < N; ++i) {
-        indices[i] =
+        const Offset idx =
             static_cast<Offset>(Random32(&rng) % (max_bytes / sizeof(T)));
-        CopyBytes<sizeof(T)>(base + indices[i], &expected[i]);
+        indices[i] = static_cast<Offset>(range) - idx;
+        CopyBytes<sizeof(T)>(base + idx, &expected[i]);
       }
-      actual = GatherIndex(d, base, Load(d_offset, indices.get()));
+      const auto vindices = Sub(Set(d_offset, static_cast<Offset>(range)),
+                                Load(d_offset, indices.get()));
+      actual = GatherIndex(d, base, vindices);
       HWY_ASSERT_VEC_EQ(d, expected.get(), actual);
     }
   }
@@ -427,6 +442,26 @@ struct TestLoadN {
     load_buf[0] = GenerateOtherValue<0, T>(0);
     CopyBytes(load_buf.get(), expected.get(), N * sizeof(T));
     HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()), LoadN(d, load_buf.get(), N));
+
+    // Verify LoadN does not read past HWY_MIN(num_lanes, N) into a guard page.
+    // Check 0..lpb, and for wider vectors also N-lpb..N to exercise multi-block
+    // and split paths right up against the guard page.
+    GuardedTailArray<T> guarded_buf(N);
+    CopyBytes(load_buf.get(), guarded_buf.get(), N * sizeof(T));
+    for (size_t i = 0; i <= N; ++i) {
+      if (i > lpb && i < N - lpb) {
+        i = N - lpb;
+      }
+      ZeroBytes(expected.get(), N * sizeof(T));
+      CopyBytes(guarded_buf.get() + (N - i), expected.get(), i * sizeof(T));
+      HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
+                        LoadN(d, guarded_buf.get() + (N - i), i));
+    }
+    CopyBytes(guarded_buf.get(), expected.get(), N * sizeof(T));
+    HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
+                      LoadN(d, guarded_buf.get(), N + 1));
+    HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
+                      LoadN(d, guarded_buf.get(), N + kMaxLanesPerBlock));
   }
 };
 
@@ -500,6 +535,26 @@ struct TestLoadNOr {
     CopyBytes(load_buf.get(), expected.get(), N * sizeof(T));
     HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
                       LoadNOr(no, d, load_buf.get(), N));
+
+    // Verify LoadNOr does not read past HWY_MIN(num_lanes, N) into a guard
+    // page. Check 0..lpb, and for wider vectors also N-lpb..N to exercise
+    // multi-block and split paths right up against the guard page.
+    GuardedTailArray<T> guarded_buf(N);
+    CopyBytes(load_buf.get(), guarded_buf.get(), N * sizeof(T));
+    for (size_t i = 0; i <= N; ++i) {
+      if (i > lpb && i < N - lpb) {
+        i = N - lpb;
+      }
+      CopyBytes(no_lanes.get(), expected.get(), N * sizeof(T));
+      CopyBytes(guarded_buf.get() + (N - i), expected.get(), i * sizeof(T));
+      HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
+                        LoadNOr(no, d, guarded_buf.get() + (N - i), i));
+    }
+    CopyBytes(guarded_buf.get(), expected.get(), N * sizeof(T));
+    HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
+                      LoadNOr(no, d, guarded_buf.get(), N + 1));
+    HWY_ASSERT_VEC_EQ(d, Load(d, expected.get()),
+                      LoadNOr(no, d, guarded_buf.get(), N + kMaxLanesPerBlock));
   }
 };
 

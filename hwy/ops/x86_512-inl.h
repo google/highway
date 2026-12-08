@@ -4323,7 +4323,8 @@ HWY_API VFromD<D> LoadU(D /* tag */, const double* HWY_RESTRICT p) {
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
                              const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_maskz_loadu_epi8(m.raw, p)};
+  return VFromD<D>{
+      _mm512_maskz_loadu_epi8(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
@@ -4331,31 +4332,36 @@ HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d,
                              const TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<D> du;  // for float16_t
   return BitCast(d, VFromD<decltype(du)>{_mm512_maskz_loadu_epi16(
-                        m.raw, reinterpret_cast<const uint16_t*>(p))});
+                        detail::PreventGccMaskFold(m).raw,
+                        reinterpret_cast<const uint16_t*>(p))});
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI32_D(D)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
                              const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_maskz_loadu_epi32(m.raw, p)};
+  return VFromD<D>{
+      _mm512_maskz_loadu_epi32(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI64_D(D)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
                              const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_maskz_loadu_epi64(m.raw, p)};
+  return VFromD<D>{
+      _mm512_maskz_loadu_epi64(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_F32_D(D)>
 HWY_API Vec512<float> MaskedLoad(Mask512<float> m, D /* tag */,
                                  const float* HWY_RESTRICT p) {
-  return Vec512<float>{_mm512_maskz_loadu_ps(m.raw, p)};
+  return Vec512<float>{
+      _mm512_maskz_loadu_ps(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_F64_D(D)>
 HWY_API Vec512<double> MaskedLoad(Mask512<double> m, D /* tag */,
                                   const double* HWY_RESTRICT p) {
-  return Vec512<double>{_mm512_maskz_loadu_pd(m.raw, p)};
+  return Vec512<double>{
+      _mm512_maskz_loadu_pd(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 // ------------------------------ MaskedLoadOr
@@ -4363,40 +4369,45 @@ HWY_API Vec512<double> MaskedLoad(Mask512<double> m, D /* tag */,
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
                                const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_mask_loadu_epi8(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm512_mask_loadu_epi8(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D d,
                                const TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;  // for float16_t
-  return BitCast(
-      d, VFromD<decltype(du)>{_mm512_mask_loadu_epi16(
-             BitCast(du, v).raw, m.raw, reinterpret_cast<const uint16_t*>(p))});
+  return BitCast(d, VFromD<decltype(du)>{_mm512_mask_loadu_epi16(
+                        BitCast(du, v).raw, detail::PreventGccMaskFold(m).raw,
+                        reinterpret_cast<const uint16_t*>(p))});
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI32_D(D)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
                                const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_mask_loadu_epi32(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm512_mask_loadu_epi32(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI64_D(D)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
                                const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_mask_loadu_epi64(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm512_mask_loadu_epi64(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_F32_D(D)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, Mask512<float> m, D /* tag */,
                                const float* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_mask_loadu_ps(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm512_mask_loadu_ps(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_F64_D(D)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, Mask512<double> m, D /* tag */,
                                const double* HWY_RESTRICT p) {
-  return VFromD<D>{_mm512_mask_loadu_pd(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm512_mask_loadu_pd(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 // ------------------------------ LoadDup128

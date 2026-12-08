@@ -387,17 +387,32 @@ HWY_API svbool_t PFalse() { return svpfalse_b(); }
 // This is used in functions that load/store memory; other functions (e.g.
 // arithmetic) can ignore d and use PTrue instead.
 //
-// Always use FirstN(N) for HWY_TARGET == HWY_SVE2_128 to avoid vector length
-// information loss when using PTrue(d) predicates in memory intrinsics.
-//
-// SVE2_256 is untested due to unavailable hardware and cannot assume
-// equal minimum and maximum vector lengths as SVE2_128 can.
+// Always use FirstN(N) for HWY_SVE2_128 and HWY_SVE_256 to avoid vector length
+// information loss when using PTrue(d) predicates in memory intrinsics, and to
+// cap active lanes if running on hardware with a wider vector length.
 template <class D>
 svbool_t MakeMask(D d) {
-#if HWY_TARGET != HWY_SVE2_128
+#if HWY_TARGET != HWY_SVE2_128 && HWY_TARGET != HWY_SVE_256
   HWY_IF_CONSTEXPR(IsFull(d)) { return PTrue(d); }
 #endif
   return FirstN(d, Lanes(d));
+}
+
+// For partial or capped vectors, zeroes inactive upper predicate bits so masked
+// memory ops do not access out-of-bounds lanes.
+template <class D>
+svbool_t ActiveMask(D d, svbool_t m) {
+  constexpr bool kFullHardware = HWY_SVE_IS_POW2 &&
+                                 HWY_TARGET != HWY_SVE2_128 &&
+                                 HWY_TARGET != HWY_SVE_256 && IsFull(D());
+  HWY_IF_CONSTEXPR(kFullHardware) {
+    (void)d;
+    return m;
+  }
+  else {
+    const svbool_t active = MakeMask(d);
+    return svand_b_z(active, active, m);
+  }
 }
 
 }  // namespace detail
@@ -2479,38 +2494,40 @@ HWY_API MFromD<D> MaskedIsNaN(const M m, const V v) {
 
 // ------------------------------ LoadU/MaskedLoad/LoadDup128/StoreU/Stream
 
-#define HWY_SVE_MEM(BASE, CHAR, BITS, HALF, NAME, OP)                         \
-  template <size_t N, int kPow2>                                              \
-  HWY_API HWY_SVE_V(BASE, BITS)                                               \
-      LoadU(HWY_SVE_D(BASE, BITS, N, kPow2) d,                                \
-            const HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {                   \
-    return svld1_##CHAR##BITS(detail::MakeMask(d),                            \
-                              detail::NativeLanePointer(p));                  \
-  }                                                                           \
-  template <size_t N, int kPow2>                                              \
-  HWY_API HWY_SVE_V(BASE, BITS)                                               \
-      MaskedLoad(svbool_t m, HWY_SVE_D(BASE, BITS, N, kPow2) /* d */,         \
-                 const HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {              \
-    return svld1_##CHAR##BITS(m, detail::NativeLanePointer(p));               \
-  }                                                                           \
-  template <size_t N, int kPow2>                                              \
-  HWY_API void StoreU(HWY_SVE_V(BASE, BITS) v,                                \
-                      HWY_SVE_D(BASE, BITS, N, kPow2) d,                      \
-                      HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {               \
-    svst1_##CHAR##BITS(detail::MakeMask(d), detail::NativeLanePointer(p), v); \
-  }                                                                           \
-  template <size_t N, int kPow2>                                              \
-  HWY_API void Stream(HWY_SVE_V(BASE, BITS) v,                                \
-                      HWY_SVE_D(BASE, BITS, N, kPow2) d,                      \
-                      HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {               \
-    svstnt1_##CHAR##BITS(detail::MakeMask(d), detail::NativeLanePointer(p),   \
-                         v);                                                  \
-  }                                                                           \
-  template <size_t N, int kPow2>                                              \
-  HWY_API void BlendedStore(HWY_SVE_V(BASE, BITS) v, svbool_t m,              \
-                            HWY_SVE_D(BASE, BITS, N, kPow2) /* d */,          \
-                            HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {         \
-    svst1_##CHAR##BITS(m, detail::NativeLanePointer(p), v);                   \
+#define HWY_SVE_MEM(BASE, CHAR, BITS, HALF, NAME, OP)                          \
+  template <size_t N, int kPow2>                                               \
+  HWY_API HWY_SVE_V(BASE, BITS)                                                \
+      LoadU(HWY_SVE_D(BASE, BITS, N, kPow2) d,                                 \
+            const HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {                    \
+    return svld1_##CHAR##BITS(detail::MakeMask(d),                             \
+                              detail::NativeLanePointer(p));                   \
+  }                                                                            \
+  template <size_t N, int kPow2>                                               \
+  HWY_API HWY_SVE_V(BASE, BITS)                                                \
+      MaskedLoad(svbool_t m, HWY_SVE_D(BASE, BITS, N, kPow2) d,                \
+                 const HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {               \
+    return svld1_##CHAR##BITS(detail::ActiveMask(d, m),                        \
+                              detail::NativeLanePointer(p));                   \
+  }                                                                            \
+  template <size_t N, int kPow2>                                               \
+  HWY_API void StoreU(HWY_SVE_V(BASE, BITS) v,                                 \
+                      HWY_SVE_D(BASE, BITS, N, kPow2) d,                       \
+                      HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {                \
+    svst1_##CHAR##BITS(detail::MakeMask(d), detail::NativeLanePointer(p), v);  \
+  }                                                                            \
+  template <size_t N, int kPow2>                                               \
+  HWY_API void Stream(HWY_SVE_V(BASE, BITS) v,                                 \
+                      HWY_SVE_D(BASE, BITS, N, kPow2) d,                       \
+                      HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {                \
+    svstnt1_##CHAR##BITS(detail::MakeMask(d), detail::NativeLanePointer(p),    \
+                         v);                                                   \
+  }                                                                            \
+  template <size_t N, int kPow2>                                               \
+  HWY_API void BlendedStore(HWY_SVE_V(BASE, BITS) v, svbool_t m,               \
+                            HWY_SVE_D(BASE, BITS, N, kPow2) d,                 \
+                            HWY_SVE_T(BASE, BITS) * HWY_RESTRICT p) {          \
+    svst1_##CHAR##BITS(detail::ActiveMask(d, m), detail::NativeLanePointer(p), \
+                       v);                                                     \
   }
 
 HWY_SVE_FOREACH(HWY_SVE_MEM, _, _)
@@ -2667,13 +2684,14 @@ HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D d,
                                           v);                                \
   }
 
-#define HWY_SVE_MASKED_SCATTER_INDEX(BASE, CHAR, BITS, HALF, NAME, OP) \
-  template <size_t N, int kPow2>                                       \
-  HWY_API void NAME(HWY_SVE_V(BASE, BITS) v, svbool_t m,               \
-                    HWY_SVE_D(BASE, BITS, N, kPow2) /*d*/,             \
-                    HWY_SVE_T(BASE, BITS) * HWY_RESTRICT base,         \
-                    HWY_SVE_V(int, BITS) indices) {                    \
-    sv##OP##_s##BITS##index_##CHAR##BITS(m, base, indices, v);         \
+#define HWY_SVE_MASKED_SCATTER_INDEX(BASE, CHAR, BITS, HALF, NAME, OP)   \
+  template <size_t N, int kPow2>                                         \
+  HWY_API void NAME(HWY_SVE_V(BASE, BITS) v, svbool_t m,                 \
+                    HWY_SVE_D(BASE, BITS, N, kPow2) d,                   \
+                    HWY_SVE_T(BASE, BITS) * HWY_RESTRICT base,           \
+                    HWY_SVE_V(int, BITS) indices) {                      \
+    sv##OP##_s##BITS##index_##CHAR##BITS(detail::ActiveMask(d, m), base, \
+                                         indices, v);                    \
   }
 
 HWY_SVE_FOREACH_UIF3264(HWY_SVE_SCATTER_OFFSET, ScatterOffset, st1_scatter)
@@ -2705,16 +2723,17 @@ HWY_API void ScatterIndex(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p,
     return sv##OP##_s##BITS##offset_##CHAR##BITS(detail::MakeMask(d), base, \
                                                  offset);                   \
   }
-#define HWY_SVE_MASKED_GATHER_INDEX(BASE, CHAR, BITS, HALF, NAME, OP) \
-  template <size_t N, int kPow2>                                      \
-  HWY_API HWY_SVE_V(BASE, BITS)                                       \
-      NAME(svbool_t m, HWY_SVE_D(BASE, BITS, N, kPow2) d,             \
-           const HWY_SVE_T(BASE, BITS) * HWY_RESTRICT base,           \
-           HWY_SVE_V(int, BITS) indices) {                            \
-    const RebindToSigned<decltype(d)> di;                             \
-    (void)di; /* for HWY_DASSERT */                                   \
-    HWY_DASSERT(AllFalse(di, Lt(indices, Zero(di))));                 \
-    return sv##OP##_s##BITS##index_##CHAR##BITS(m, base, indices);    \
+#define HWY_SVE_MASKED_GATHER_INDEX(BASE, CHAR, BITS, HALF, NAME, OP)     \
+  template <size_t N, int kPow2>                                          \
+  HWY_API HWY_SVE_V(BASE, BITS)                                           \
+      NAME(svbool_t m, HWY_SVE_D(BASE, BITS, N, kPow2) d,                 \
+           const HWY_SVE_T(BASE, BITS) * HWY_RESTRICT base,               \
+           HWY_SVE_V(int, BITS) indices) {                                \
+    const RebindToSigned<decltype(d)> di;                                 \
+    (void)di; /* for HWY_DASSERT */                                       \
+    HWY_DASSERT(AllFalse(di, Lt(indices, Zero(di))));                     \
+    return sv##OP##_s##BITS##index_##CHAR##BITS(detail::ActiveMask(d, m), \
+                                                base, indices);           \
   }
 
 HWY_SVE_FOREACH_UIF3264(HWY_SVE_GATHER_OFFSET, GatherOffset, ld1_gather)
