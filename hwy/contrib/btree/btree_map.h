@@ -63,11 +63,11 @@ struct MapDispatch;
     static std::pair<const Leaf*, size_t> Find(const State* state,             \
                                                StorageKeyT key);               \
     static std::pair<std::pair<Leaf*, size_t>, bool> Insert(                   \
-        State* state, StorageKeyT key, StorageValueT value,                    \
+        State* state, StorageKeyT key, const void* value,                      \
         bool assign_if_exists);                                                \
     static std::pair<Leaf*, size_t> InsertHint(                                \
         State* state, const Leaf* hint_leaf, size_t hint_slot,                 \
-        StorageKeyT key, StorageValueT value, bool assign_if_exists);          \
+        StorageKeyT key, const void* value, bool assign_if_exists);            \
     static size_t Erase(State* state, StorageKeyT key);                        \
     static std::pair<Leaf*, size_t> EraseIter(State* state, const Leaf* leaf,  \
                                               size_t slot);                    \
@@ -679,14 +679,15 @@ class HWY_ATTR_OWNER BTreeMap {
         static_cast<const BTreeMap*>(this)->FindValue(key));
   }
 
-  // Inserts key and value. Converts value to StorageValueT via BitCastScalar,
-  // preventing strict aliasing issues while compiling down to a register move.
+  // Inserts key and value. Passes `&value` as `const void*` across the
+  // dispatch boundary (copied byte-wise via CopyBytes) so trivially copyable
+  // structs with uninitialized padding bytes never hit bit_cast / noundef UB.
   // Returns (iterator to the element, whether it was inserted). If an
   // insertion occurs, all other iterators are invalidated.
   std::pair<iterator, bool> insert(KeyT key,
                                    const ValueT& value) HWY_LIFETIME_BOUND {
-    StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
-    auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key), s_val,
+    auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key),
+                                static_cast<const void*>(&value),
                                 /*assign_if_exists=*/false);
     return {MakeIterator(res.first.first, res.first.second), res.second};
   }
@@ -700,8 +701,8 @@ class HWY_ATTR_OWNER BTreeMap {
   }
   std::pair<iterator, bool> insert_or_assign(KeyT key, const ValueT& value)
       HWY_LIFETIME_BOUND {
-    StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
-    auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key), s_val,
+    auto res = Dispatch::Insert(&state_, KeyCodec<KeyT>::ToStorage(key),
+                                static_cast<const void*>(&value),
                                 /*assign_if_exists=*/true);
     return {MakeIterator(res.first.first, res.first.second), res.second};
   }
@@ -711,9 +712,9 @@ class HWY_ATTR_OWNER BTreeMap {
   iterator insert(const_iterator hint, KeyT key,
                   const ValueT& value) HWY_LIFETIME_BOUND {
     AssertValidIterator(hint);
-    StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
-                                    KeyCodec<KeyT>::ToStorage(key), s_val,
+                                    KeyCodec<KeyT>::ToStorage(key),
+                                    static_cast<const void*>(&value),
                                     /*assign_if_exists=*/false);
     return MakeIterator(res.first, res.second);
   }
@@ -729,9 +730,9 @@ class HWY_ATTR_OWNER BTreeMap {
   iterator insert_or_assign(const_iterator hint, KeyT key,
                             const ValueT& value) HWY_LIFETIME_BOUND {
     AssertValidIterator(hint);
-    StorageValueT s_val = hwy::BitCastScalar<StorageValueT>(value);
     auto res = Dispatch::InsertHint(&state_, hint.leaf(), hint.slot(),
-                                    KeyCodec<KeyT>::ToStorage(key), s_val,
+                                    KeyCodec<KeyT>::ToStorage(key),
+                                    static_cast<const void*>(&value),
                                     /*assign_if_exists=*/true);
     return MakeIterator(res.first, res.second);
   }

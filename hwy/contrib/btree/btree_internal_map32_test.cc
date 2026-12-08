@@ -64,6 +64,18 @@ HWY_NOINLINE void TestBTreeMapU32U64() {
   fprintf(stderr, "Running BTreeMap uint32_t -> uint64_t tests...\n");
   RunFullTestSuite<BTreeMap<uint32_t, uint64_t>,
                    std::map<uint32_t, uint64_t> >();
+
+  // Regression test for self-referential inserts aliasing a shifted leaf slot
+  // in uncompressed 32-bit key mode.
+  BTreeMap<uint32_t, uint64_t> m_raw;
+  m_raw.insert(100, 1000);
+  m_raw.insert(200, 2000);
+  m_raw.insert(100000, 3000);
+  HWY_ASSERT_EQ(uint8_t{kMode32Bit}, m_raw.state()->first_leaf_->BitMode());
+  m_raw.insert(50, m_raw.at(100000));
+  m_raw.insert(150, m_raw.at(100000));
+  HWY_ASSERT_EQ(uint64_t{3000}, m_raw.at(50));
+  HWY_ASSERT_EQ(uint64_t{3000}, m_raw.at(150));
 }
 
 HWY_NOINLINE void TestBTreeMapI32U64() {

@@ -60,7 +60,7 @@ struct Custom32 {
   }
 };
 static_assert(sizeof(Custom32) == 4);
-static_assert(std::is_trivially_copyable_v<Custom32>);
+static_assert(hwy::IsTriviallyCopyable<Custom32>());
 
 #if (HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_EMU128) && !HWY_IDE
 #define DEFINE_MAP_KEY_STUBS(KeySuffix)               \
@@ -107,6 +107,35 @@ void TestCustomValues32() {
   map32.erase(30);
   HWY_ASSERT_EQ(size_t{1}, map32.size());
   HWY_ASSERT_EQ(true, map32.find(10) == map32.end());
+}
+
+void TestPaddedValues32() {
+  VerifyPaddedMapOps<hwy::BTreeMap<uint32_t, Padded32> >(
+      [](Padded32* out, size_t i) {
+        out->tag = static_cast<uint16_t>(i * 13 + 3);
+        out->ok = (i & 1) == 0;
+      });
+  VerifyPaddedMapOps<hwy::BTreeMap<int32_t, Padded64> >(
+      [](Padded64* out, size_t i) {
+        out->id = static_cast<uint32_t>(i * 17 + 1);
+        out->active = (i & 1) != 0;
+      });
+  VerifyPaddedMapOps<hwy::BTreeMap<uint32_t, InteriorPadded64> >(
+      [](InteriorPadded64* out, size_t i) {
+        out->val = static_cast<uint16_t>(i * 11 + 5);
+        out->count = static_cast<uint32_t>(i * 29 + 7);
+      });
+
+  // Also exercise emplace / emplace_hint with constructor leaving padding
+  // uninitialized.
+  hwy::BTreeMap<uint32_t, Padded32> m32;
+  auto [it1, ins1] = m32.emplace(10, uint16_t{42}, true);
+  HWY_ASSERT_EQ(true, ins1);
+  HWY_ASSERT_EQ(uint16_t{42}, it1->second.tag);
+  HWY_ASSERT_EQ(true, it1->second.ok);
+  auto it2 = m32.emplace_hint(it1, 20, uint16_t{99}, false);
+  HWY_ASSERT_EQ(uint16_t{99}, it2->second.tag);
+  HWY_ASSERT_EQ(false, it2->second.ok);
 }
 
 template <typename KeyT, typename ValueT, typename MakeValFunc>
@@ -312,8 +341,9 @@ HWY_NOINLINE void TestBTreeMapEnum32() {
 }
 
 HWY_NOINLINE void TestMapCustomValues32() {
-  fprintf(stderr, "Running Custom32 value type tests...\n");
+  fprintf(stderr, "Running Custom32 and padded value type tests...\n");
   TestCustomValues32();
+  TestPaddedValues32();
 }
 
 HWY_NOINLINE void TestMapBatchOperations32() {

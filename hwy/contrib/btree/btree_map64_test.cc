@@ -107,6 +107,35 @@ void TestCustomValues64() {
   HWY_ASSERT_EQ(true, (*val_ptr == Custom64(10, 20)));
 }
 
+void TestPaddedValues64() {
+  VerifyPaddedMapOps<hwy::BTreeMap<uint64_t, Padded64> >(
+      [](Padded64* out, size_t i) {
+        out->id = static_cast<uint32_t>(i * 17 + 1);
+        out->active = (i & 1) != 0;
+      });
+  VerifyPaddedMapOps<hwy::BTreeMap<int64_t, Padded32> >(
+      [](Padded32* out, size_t i) {
+        out->tag = static_cast<uint16_t>(i * 13 + 3);
+        out->ok = (i & 1) == 0;
+      });
+  VerifyPaddedMapOps<hwy::BTreeMap<uint64_t, InteriorPadded64> >(
+      [](InteriorPadded64* out, size_t i) {
+        out->val = static_cast<uint16_t>(i * 11 + 5);
+        out->count = static_cast<uint32_t>(i * 29 + 7);
+      });
+
+  // Also exercise emplace / emplace_hint with constructor leaving padding
+  // uninitialized.
+  hwy::BTreeMap<uint64_t, Padded64> m64;
+  auto [it1, ins1] = m64.emplace(10, uint32_t{42}, true);
+  HWY_ASSERT_EQ(true, ins1);
+  HWY_ASSERT_EQ(uint32_t{42}, it1->second.id);
+  HWY_ASSERT_EQ(true, it1->second.active);
+  auto it2 = m64.emplace_hint(it1, 20, uint32_t{99}, false);
+  HWY_ASSERT_EQ(uint32_t{99}, it2->second.id);
+  HWY_ASSERT_EQ(false, it2->second.active);
+}
+
 template <typename KeyT, typename ValueT, typename MakeValFunc>
 void TestBatchOperationsForType(MakeValFunc make_val) {
   constexpr size_t kNumItems = 100;
@@ -302,8 +331,9 @@ HWY_NOINLINE void TestBTreeMapPtrAndEnum64() {
 }
 
 HWY_NOINLINE void TestMapCustomValues64() {
-  fprintf(stderr, "Running Custom64 value type tests...\n");
+  fprintf(stderr, "Running Custom64 and padded value type tests...\n");
   TestCustomValues64();
+  TestPaddedValues64();
 }
 
 HWY_NOINLINE void TestMapBatchOperations64() {

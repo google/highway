@@ -128,6 +128,32 @@ HWY_NOINLINE void TestBTreeMapU64U64() {
   fprintf(stderr, "Running BTreeMap uint64_t -> uint64_t tests...\n");
   RunFullTestSuite<BTreeMap<uint64_t, uint64_t>,
                    std::map<uint64_t, uint64_t> >();
+
+  // Regression test for self-referential inserts aliasing a shifted leaf slot.
+  BTreeMap<uint64_t, uint64_t> m;
+  m.insert(10, 100);
+  m.insert(20, 200);
+  m.insert(30, 300);
+  HWY_ASSERT_EQ(uint8_t{kMode8Bit}, m.state()->first_leaf_->BitMode());
+  m.insert(5, m.at(20));   // new_key < base_key
+  m.insert(15, m.at(30));  // new_key >= base_key, aliased slot > target slot
+  m.insert(m.find(15), 12, m.at(30));
+  m.insert_or_assign(13, m.at(30));
+  HWY_ASSERT_EQ(uint64_t{200}, m.at(5));
+  HWY_ASSERT_EQ(uint64_t{300}, m.at(12));
+  HWY_ASSERT_EQ(uint64_t{300}, m.at(13));
+  HWY_ASSERT_EQ(uint64_t{300}, m.at(15));
+
+  BTreeMap<uint64_t, uint64_t> m_raw;
+  const uint64_t kFarKey = uint64_t{1} << 40;
+  m_raw.insert(100, 1000);
+  m_raw.insert(200, 2000);
+  m_raw.insert(kFarKey, 3000);
+  HWY_ASSERT_EQ(uint8_t{kModeRaw64}, m_raw.state()->first_leaf_->BitMode());
+  m_raw.insert(50, m_raw.at(kFarKey));
+  m_raw.insert(150, m_raw.at(kFarKey));
+  HWY_ASSERT_EQ(uint64_t{3000}, m_raw.at(50));
+  HWY_ASSERT_EQ(uint64_t{3000}, m_raw.at(150));
 }
 
 HWY_NOINLINE void TestBTreeMapU64F64() {

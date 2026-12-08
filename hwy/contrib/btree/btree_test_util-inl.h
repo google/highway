@@ -2502,6 +2502,254 @@ void RunFullTestSuite() {
   }
 }
 
+struct Padded32 {
+  uint16_t tag;
+  bool ok;
+  // 1 byte of tail padding left uninitialized by default-init + member
+  // assignment (or constructor) to exercise MSan.
+
+  Padded32() = default;
+  Padded32(uint16_t t, bool o) : tag(t), ok(o) {}
+
+  bool operator==(const Padded32& other) const {
+    return tag == other.tag && ok == other.ok;
+  }
+};
+static_assert(sizeof(Padded32) == 4);
+static_assert(hwy::IsTriviallyCopyable<Padded32>());
+
+struct Padded64 {
+  uint32_t id;
+  bool active;
+  // 3 bytes of tail padding left uninitialized by default-init + member
+  // assignment (or constructor) to exercise MSan.
+
+  Padded64() = default;
+  Padded64(uint32_t i, bool a) : id(i), active(a) {}
+
+  bool operator==(const Padded64& other) const {
+    return id == other.id && active == other.active;
+  }
+};
+static_assert(sizeof(Padded64) == 8);
+static_assert(hwy::IsTriviallyCopyable<Padded64>());
+
+struct InteriorPadded64 {
+  uint16_t val;
+  // 2 bytes of interior padding left uninitialized by default-init + member
+  // assignment (or constructor) to exercise MSan.
+  uint32_t count;
+
+  InteriorPadded64() = default;
+  InteriorPadded64(uint16_t v, uint32_t c) : val(v), count(c) {}
+
+  bool operator==(const InteriorPadded64& other) const {
+    return val == other.val && count == other.count;
+  }
+};
+static_assert(sizeof(InteriorPadded64) == 8);
+static_assert(hwy::IsTriviallyCopyable<InteriorPadded64>());
+
+template <typename MapT, typename FillFunc>
+void VerifyPaddedMapOps(FillFunc fill) {
+  using KeyT = typename MapT::key_type;
+  using PaddedT = typename MapT::mapped_type;
+  MapT map;
+
+  // Insert enough ascending elements to exercise empty-tree init, in-place
+  // insert, and leaf splits, while keeping padding bytes uninitialized for
+  // MSan.
+  constexpr size_t kNum = 200;
+  for (size_t i = 0; i < kNum; ++i) {
+    PaddedT v;
+    fill(&v, i);
+    auto res = map.insert(static_cast<KeyT>(i * 3), v);
+    HWY_ASSERT_EQ(true, res.second);
+  }
+  HWY_ASSERT_EQ(kNum, map.size());
+
+  // Duplicate insert must not overwrite; insert_or_assign must overwrite.
+  {
+    PaddedT dup;
+    fill(&dup, 999);
+    auto res_dup = map.insert(static_cast<KeyT>(0), dup);
+    HWY_ASSERT_EQ(false, res_dup.second);
+    PaddedT expected0;
+    fill(&expected0, 0);
+    HWY_ASSERT_EQ(true, res_dup.first->second == expected0);
+
+    PaddedT updated;
+    fill(&updated, 777);
+    auto res_upd = map.insert_or_assign(static_cast<KeyT>(0), updated);
+    HWY_ASSERT_EQ(false, res_upd.second);
+    HWY_ASSERT_EQ(true, map.at(static_cast<KeyT>(0)) == updated);
+    map.insert_or_assign(static_cast<KeyT>(0), expected0);
+  }
+
+  // Hinted insert and insert_or_assign (new key + overwrite existing key).
+  {
+    PaddedT v_hint;
+    fill(&v_hint, 501);
+    auto it_hint = map.insert(map.find(static_cast<KeyT>(3)),
+                              static_cast<KeyT>(1), v_hint);
+    HWY_ASSERT_EQ(true, it_hint->second == v_hint);
+
+    PaddedT v_hint2;
+    fill(&v_hint2, 502);
+    auto it_upd = map.insert_or_assign(it_hint, static_cast<KeyT>(1), v_hint2);
+    HWY_ASSERT_EQ(true, it_upd->second == v_hint2);
+    map.erase(static_cast<KeyT>(1));
+  }
+
+  // operator[].
+  {
+    PaddedT v_sub;
+    fill(&v_sub, 600);
+    map[static_cast<KeyT>(2)] = v_sub;
+    HWY_ASSERT_EQ(true, *map.FindValue(static_cast<KeyT>(2)) == v_sub);
+    map.erase(static_cast<KeyT>(2));
+  }
+
+  // Self-referential insert aliasing a shifted leaf slot with PaddedT.
+  {
+    MapT self_map;
+    PaddedT v10;
+    PaddedT v20;
+    PaddedT v30;
+    fill(&v10, 10);
+    fill(&v20, 20);
+    fill(&v30, 30);
+    self_map.insert(static_cast<KeyT>(10), v10);
+    self_map.insert(static_cast<KeyT>(20), v20);
+    self_map.insert(static_cast<KeyT>(30), v30);
+    self_map.insert(static_cast<KeyT>(5), self_map.at(static_cast<KeyT>(20)));
+    self_map.insert(static_cast<KeyT>(15), self_map.at(static_cast<KeyT>(30)));
+    HWY_ASSERT_EQ(true, self_map.at(static_cast<KeyT>(5)) == v20);
+    HWY_ASSERT_EQ(true, self_map.at(static_cast<KeyT>(15)) == v30);
+  }
+
+  // Wide-span inserts exercising 8 -> 16 -> 32 (-> 64) bit-mode widening.
+  {
+    MapT widen_map;
+    PaddedT v0;
+    PaddedT v1;
+    PaddedT v2;
+    PaddedT v3;
+    fill(&v0, 1);
+    fill(&v1, 2);
+    fill(&v2, 3);
+    fill(&v3, 4);
+    widen_map.insert(static_cast<KeyT>(0), v0);
+    widen_map.insert(static_cast<KeyT>(10), v1);
+    HWY_ASSERT_EQ(uint8_t{kMode8Bit},
+                  widen_map.state()->first_leaf_->BitMode());
+    widen_map.insert(static_cast<KeyT>(1000), v2);
+    HWY_ASSERT_EQ(uint8_t{kMode16Bit},
+                  widen_map.state()->first_leaf_->BitMode());
+    widen_map.insert(static_cast<KeyT>(100000), v3);
+    HWY_ASSERT_EQ(uint8_t{kMode32Bit},
+                  widen_map.state()->first_leaf_->BitMode());
+    HWY_ASSERT_EQ(true, widen_map.at(static_cast<KeyT>(0)) == v0);
+    HWY_ASSERT_EQ(true, widen_map.at(static_cast<KeyT>(10)) == v1);
+    HWY_ASSERT_EQ(true, widen_map.at(static_cast<KeyT>(1000)) == v2);
+    HWY_ASSERT_EQ(true, widen_map.at(static_cast<KeyT>(100000)) == v3);
+    if constexpr (sizeof(KeyT) == 8) {
+      PaddedT v4;
+      fill(&v4, 5);
+      const KeyT kFar = static_cast<KeyT>(uint64_t{1} << 40);
+      widen_map.insert(kFar, v4);
+      HWY_ASSERT_EQ(uint8_t{kModeRaw64},
+                    widen_map.state()->first_leaf_->BitMode());
+      HWY_ASSERT_EQ(true, widen_map.at(kFar) == v4);
+    }
+  }
+
+  // Non-monotonic inserts triggering a 50/50 leaf split followed by sibling
+  // rebalance (spilling from the left leaf into the right leaf without adding
+  // a third leaf).
+  {
+    MapT rebal_map;
+    std::vector<std::pair<KeyT, PaddedT>> inserted;
+    auto put = [&](KeyT k, size_t tag) {
+      PaddedT v;
+      fill(&v, tag);
+      HWY_ASSERT_EQ(true, rebal_map.insert(k, v).second);
+      inserted.push_back({k, v});
+    };
+    put(static_cast<KeyT>(0), 1000);
+    put(static_cast<KeyT>(10000), 1001);
+    constexpr size_t kStep = 16;
+    size_t next_k = kStep;
+    size_t tag = 1002;
+    while (rebal_map.state()->tree_height_ == 0) {
+      put(static_cast<KeyT>(next_k), tag++);
+      next_k += kStep;
+    }
+    const auto* left_leaf = rebal_map.state()->first_leaf_;
+    HWY_ASSERT(left_leaf != nullptr && left_leaf->Next() != nullptr);
+    HWY_ASSERT(left_leaf->Next()->Next() == nullptr);
+    const size_t initial_right_count = left_leaf->Next()->NumKeys();
+
+    // Fill the left leaf with interior keys (< left_max) until it overflows and
+    // rebalances into the right sibling without creating a third leaf.
+    using LeafNodeT =
+        std::remove_const_t<std::remove_pointer_t<decltype(left_leaf)>>;
+    const size_t max_add = LeafNodeT::kMax8 + 1;
+    size_t added = 0;
+    for (size_t base = 0;
+         added < max_add && left_leaf->Next()->NumKeys() == initial_right_count;
+         base += kStep) {
+      for (size_t off = 1; off < kStep && added < max_add &&
+                           left_leaf->Next()->NumKeys() == initial_right_count;
+           ++off, ++added) {
+        put(static_cast<KeyT>(base + off), tag++);
+      }
+    }
+    HWY_ASSERT(left_leaf->Next() != nullptr &&
+               left_leaf->Next()->Next() == nullptr);
+    HWY_ASSERT(left_leaf->Next()->NumKeys() > initial_right_count);
+    for (const auto& [k, expected] : inserted) {
+      HWY_ASSERT_EQ(true, rebal_map.at(k) == expected);
+    }
+  }
+
+  // Copy construction and copy assignment.
+  MapT copied(map);
+  MapT assigned;
+  assigned = map;
+
+  // Bulk Build (sorted and unsorted) + LookupBatch with uninitialized padding.
+  KeyT keys[kNum];
+  PaddedT vals[kNum];
+  for (size_t i = 0; i < kNum; ++i) {
+    keys[i] = static_cast<KeyT>(i * 3);
+    fill(&vals[i], i);
+  }
+  auto built = MapT::Build(keys, vals, kNum);
+
+  KeyT rev_keys[kNum];
+  PaddedT rev_vals[kNum];
+  for (size_t i = 0; i < kNum; ++i) {
+    rev_keys[i] = keys[kNum - 1 - i];
+    fill(&rev_vals[i], kNum - 1 - i);
+  }
+  auto built_unsorted = MapT::Build(rev_keys, rev_vals, kNum);
+
+  for (const auto* m : {&map, &copied, &assigned, &built, &built_unsorted}) {
+    HWY_ASSERT_EQ(kNum, m->size());
+    PaddedT out_vals[kNum];
+    bool out_found[kNum] = {};
+    m->LookupBatch(keys, kNum, out_vals, out_found);
+    for (size_t i = 0; i < kNum; ++i) {
+      HWY_ASSERT_EQ(true, out_found[i]);
+      HWY_ASSERT_EQ(true, out_vals[i] == vals[i]);
+      const PaddedT* ptr = m->FindValue(keys[i]);
+      HWY_ASSERT_EQ(true, ptr != nullptr);
+      HWY_ASSERT_EQ(true, *ptr == vals[i]);
+    }
+  }
+}
+
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy

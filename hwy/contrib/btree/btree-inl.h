@@ -978,6 +978,8 @@ HWY_INLINE bool TryFastInsertOffset(MapLeafNode<KeyT, ValueT>* leaf,
   if (HWY_LIKELY(new_key >= leaf->base_key)) {
     const uint64_t delta = static_cast<uint64_t>(new_key - leaf->base_key);
     if (HWY_LIKELY(delta <= kMaxDelta)) {
+      // Copy before memmove in case new_value aliases an element in vals.
+      const ValueT val_copy = new_value;
       // In MapLeafNode, keys and values share the payload buffer. We must bound
       // moves by (count - slot) rather than capacity to prevent offsets from
       // overwriting the values array, and values from overwriting tail
@@ -987,7 +989,7 @@ HWY_INLINE bool TryFastInsertOffset(MapLeafNode<KeyT, ValueT>* leaf,
       std::memmove(vals + slot + 1, vals + slot,
                    (count - slot) * sizeof(ValueT));
       offsets[slot] = static_cast<OffsetT>(delta);
-      vals[slot] = new_value;
+      vals[slot] = val_copy;
       leaf->SetNumKeys(count + 1);
       return true;
     }
@@ -999,12 +1001,14 @@ HWY_INLINE bool TryFastInsertOffset(MapLeafNode<KeyT, ValueT>* leaf,
     const uint64_t new_span = static_cast<uint64_t>(max_existing - new_key);
     if (HWY_LIKELY(new_span <= kMaxDelta)) {
       const OffsetT shift = static_cast<OffsetT>(leaf->base_key - new_key);
+      // Copy before memmove in case new_value aliases an element in vals.
+      const ValueT val_copy = new_value;
       // Moves must be bounded by count (not capacity) because offsets and
       // values share the payload buffer.
       std::memmove(offsets + 1, offsets, count * sizeof(OffsetT));
       std::memmove(vals + 1, vals, count * sizeof(ValueT));
       offsets[0] = 0;
-      vals[0] = new_value;
+      vals[0] = val_copy;
 
       // Vectorized offset adjustment: add (old_base_key - new_key) to each
       // existing offset now that new_key has become the base_key.
@@ -1100,12 +1104,14 @@ HWY_INLINE bool TryFastInsertIntoLeaf(MapLeafNode<KeyT, ValueT>* leaf,
       if (HWY_UNLIKELY(count >= Leaf::kMax32)) return false;
       ValueT* vals = leaf->Values();
       auto* raw_keys = HWY_RCAST_ALIGNED(uint32_t*, leaf->payload);
+      // Copy before memmove in case value aliases an element in vals.
+      const ValueT val_copy = value;
       std::memmove(raw_keys + slot + 1, raw_keys + slot,
                    (count - slot) * sizeof(uint32_t));
       std::memmove(vals + slot + 1, vals + slot,
                    (count - slot) * sizeof(ValueT));
       raw_keys[slot] = static_cast<uint32_t>(new_key);
-      vals[slot] = value;
+      vals[slot] = val_copy;
       if (HWY_UNLIKELY(slot == 0)) leaf->base_key = new_key;
       leaf->SetNumKeys(count + 1);
       return true;
@@ -1117,11 +1123,13 @@ HWY_INLINE bool TryFastInsertIntoLeaf(MapLeafNode<KeyT, ValueT>* leaf,
     if (HWY_UNLIKELY(count >= Leaf::kMax64)) return false;
     ValueT* vals = leaf->Values();
     auto* raw_keys = HWY_RCAST_ALIGNED(uint64_t*, leaf->payload);
+    // Copy before memmove in case value aliases an element in vals.
+    const ValueT val_copy = value;
     std::memmove(raw_keys + slot + 1, raw_keys + slot,
                  (count - slot) * sizeof(uint64_t));
     std::memmove(vals + slot + 1, vals + slot, (count - slot) * sizeof(ValueT));
     raw_keys[slot] = static_cast<uint64_t>(new_key);
-    vals[slot] = value;
+    vals[slot] = val_copy;
     if (HWY_UNLIKELY(slot == 0)) leaf->base_key = new_key;
     leaf->SetNumKeys(count + 1);
     return true;
@@ -2812,7 +2820,7 @@ class BTree {
   std::pair<iterator, bool> insert(const std::pair<KeyT, V>& kv)
       HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(kv.first),
-                             static_cast<mapped_type>(kv.second),
+                             static_cast<const mapped_type&>(kv.second),
                              /*assign_if_exists=*/false);
   }
 
@@ -2823,7 +2831,7 @@ class BTree {
   std::pair<iterator, bool> insert(KeyT key,
                                    const V& value) HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(key),
-                             static_cast<mapped_type>(value),
+                             static_cast<const mapped_type&>(value),
                              /*assign_if_exists=*/false);
   }
 
@@ -2833,7 +2841,7 @@ class BTree {
   std::pair<iterator, bool> insert_or_assign(KeyT key, const V& value)
       HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(key),
-                             static_cast<mapped_type>(value),
+                             static_cast<const mapped_type&>(value),
                              /*assign_if_exists=*/true);
   }
 
@@ -2867,7 +2875,7 @@ class BTree {
   iterator insert(const_iterator hint,
                   const std::pair<KeyT, V>& kv) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(kv.first),
-                                 static_cast<mapped_type>(kv.second),
+                                 static_cast<const mapped_type&>(kv.second),
                                  /*assign_if_exists=*/false);
   }
 
@@ -2879,7 +2887,7 @@ class BTree {
   iterator insert(const_iterator hint, KeyT key,
                   const V& value) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(key),
-                                 static_cast<mapped_type>(value),
+                                 static_cast<const mapped_type&>(value),
                                  /*assign_if_exists=*/false);
   }
 
@@ -2890,7 +2898,7 @@ class BTree {
   iterator insert_or_assign(const_iterator hint, KeyT key,
                             const V& value) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(key),
-                                 static_cast<mapped_type>(value),
+                                 static_cast<const mapped_type&>(value),
                                  /*assign_if_exists=*/true);
   }
 
