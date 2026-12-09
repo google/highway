@@ -40,21 +40,20 @@ T MinValue(D d, const T* HWY_RESTRICT in, size_t count) {
   const Vec<D> identity_vec = Set(d, identity);
 
   Vec<D> acc0 = identity_vec;
-  Vec<D> acc1 = identity_vec;
-  Vec<D> acc2 = identity_vec;
-  Vec<D> acc3 = identity_vec;
 
   size_t i = 0;
   if (count >= 4 * N) {
+    Vec<D> acc1 = identity_vec;
+    Vec<D> acc2 = identity_vec;
+    Vec<D> acc3 = identity_vec;
     for (; i <= count - 4 * N; i += 4 * N) {
       acc0 = Min(acc0, LoadU(d, in + i));
       acc1 = Min(acc1, LoadU(d, in + i + N));
       acc2 = Min(acc2, LoadU(d, in + i + 2 * N));
       acc3 = Min(acc3, LoadU(d, in + i + 3 * N));
     }
+    acc0 = Min(Min(acc0, acc1), Min(acc2, acc3));
   }
-
-  acc0 = Min(Min(acc0, acc1), Min(acc2, acc3));
 
   for (; i + N < count; i += N) {
     acc0 = Min(acc0, LoadU(d, in + i));
@@ -79,21 +78,20 @@ T MaxValue(D d, const T* HWY_RESTRICT in, size_t count) {
   const Vec<D> identity_vec = Set(d, identity);
 
   Vec<D> acc0 = identity_vec;
-  Vec<D> acc1 = identity_vec;
-  Vec<D> acc2 = identity_vec;
-  Vec<D> acc3 = identity_vec;
 
   size_t i = 0;
   if (count >= 4 * N) {
+    Vec<D> acc1 = identity_vec;
+    Vec<D> acc2 = identity_vec;
+    Vec<D> acc3 = identity_vec;
     for (; i <= count - 4 * N; i += 4 * N) {
       acc0 = Max(acc0, LoadU(d, in + i));
       acc1 = Max(acc1, LoadU(d, in + i + N));
       acc2 = Max(acc2, LoadU(d, in + i + 2 * N));
       acc3 = Max(acc3, LoadU(d, in + i + 3 * N));
     }
+    acc0 = Max(Max(acc0, acc1), Max(acc2, acc3));
   }
-
-  acc0 = Max(Max(acc0, acc1), Max(acc2, acc3));
 
   for (; i + N < count; i += N) {
     acc0 = Max(acc0, LoadU(d, in + i));
@@ -145,52 +143,62 @@ size_t IndexOfMin(D d, const T* HWY_RESTRICT in, size_t count) {
     const size_t seg_len = HWY_MIN(count - seg, max_blocks * N);
 
     Vec<D> acc0 = identity_vec;
-    Vec<D> acc1 = identity_vec;
     VFromD<decltype(du)> blocks0 = Set(du, inv_base);
-    VFromD<decltype(du)> blocks1 = Set(du, inv_base);
 
     size_t i = 0;
     TU inv_block = inv_base;
 
-    // Two accumulators, because each select otherwise waits on the previous
-    // iteration's acc and the loop becomes a latency chain.
-    if (seg_len >= 2 * N) {
+    if (seg_len >= N) {
       acc0 = LoadU(d, in + seg);
-      acc1 = LoadU(d, in + seg + N);
-      blocks1 = Set(du, static_cast<TU>(inv_base - 1));
-      i = 2 * N;
-      inv_block = static_cast<TU>(inv_base - 2);
+      if constexpr (IsFloat<T>()) {
+        acc0 = IfThenElse(IsNaN(acc0), identity_vec, acc0);
+      }
+      i = N;
+      inv_block = static_cast<TU>(inv_base - 1);
 
-      // The running minimum updates O(log n) times on typical inputs, so
-      // skipping the selects and block broadcasts when no lane improves is
-      // much faster than updating unconditionally.
-      for (; i + 2 * N <= seg_len;
-           i += 2 * N, inv_block = static_cast<TU>(inv_block - 2)) {
+      // The running minimum updates O(log n) times on typical inputs.
+      // Checking 4 vectors per AllFalse guard lets the fast path run at near
+      // MinValue throughput with a single accumulator and no final fold.
+      for (; i + 4 * N <= seg_len;
+           i += 4 * N, inv_block = static_cast<TU>(inv_block - 4)) {
         const Vec<D> v0 = LoadU(d, in + seg + i);
         const Vec<D> v1 = LoadU(d, in + seg + i + N);
-        // Strictly less, so an equal value later never displaces an earlier
-        // one.
-        const Mask<D> lt0 = Lt(v0, acc0);
-        const Mask<D> lt1 = Lt(v1, acc1);
-        if (HWY_UNLIKELY(!AllFalse(d, Or(lt0, lt1)))) {
-          acc0 = IfThenElse(lt0, v0, acc0);
-          acc1 = IfThenElse(lt1, v1, acc1);
-          blocks0 =
-              IfThenElse(RebindMask(du, lt0), Set(du, inv_block), blocks0);
-          blocks1 =
-              IfThenElse(RebindMask(du, lt1),
-                         Set(du, static_cast<TU>(inv_block - 1)), blocks1);
+        const Vec<D> v2 = LoadU(d, in + seg + i + 2 * N);
+        const Vec<D> v3 = LoadU(d, in + seg + i + 3 * N);
+        if constexpr (IsFloat<T>()) {
+          const Mask<D> any_lt = Or(Or(Lt(v0, acc0), Lt(v1, acc0)),
+                                    Or(Lt(v2, acc0), Lt(v3, acc0)));
+          if (HWY_UNLIKELY(!AllFalse(d, any_lt))) {
+            const auto update = [&](Vec<D> v, TU blk) {
+              const Mask<D> lt = Lt(v, acc0);
+              acc0 = IfThenElse(lt, v, acc0);
+              blocks0 = IfThenElse(RebindMask(du, lt), Set(du, blk), blocks0);
+            };
+            update(v0, inv_block);
+            update(v1, static_cast<TU>(inv_block - 1));
+            update(v2, static_cast<TU>(inv_block - 2));
+            update(v3, static_cast<TU>(inv_block - 3));
+          }
+        } else {
+          const Vec<D> m01 = Min(v0, v1);
+          const Vec<D> m23 = Min(v2, v3);
+          const Vec<D> m0123 = Min(m01, m23);
+          const Mask<D> any_lt = Lt(m0123, acc0);
+          if (HWY_UNLIKELY(!AllFalse(d, any_lt))) {
+            const VFromD<decltype(du)> b01 = IfThenElse(
+                RebindMask(du, Lt(v1, v0)),
+                Set(du, static_cast<TU>(inv_block - 1)), Set(du, inv_block));
+            const VFromD<decltype(du)> b23 =
+                IfThenElse(RebindMask(du, Lt(v3, v2)),
+                           Set(du, static_cast<TU>(inv_block - 3)),
+                           Set(du, static_cast<TU>(inv_block - 2)));
+            const VFromD<decltype(du)> b0123 =
+                IfThenElse(RebindMask(du, Lt(m23, m01)), b23, b01);
+            acc0 = Min(acc0, m0123);
+            blocks0 = IfThenElse(RebindMask(du, any_lt), b0123, blocks0);
+          }
         }
       }
-
-      // Fold the odd blocks into the even ones: the smaller value wins, and on
-      // a tie the earlier block does, which is the larger counter. Merging
-      // before the tail is what keeps the tail's blocks correctly later.
-      const Mask<D> take1 =
-          Or(Lt(acc1, acc0),
-             And(Eq(acc0, acc1), RebindMask(d, Gt(blocks1, blocks0))));
-      acc0 = IfThenElse(take1, acc1, acc0);
-      blocks0 = IfThenElse(RebindMask(du, take1), blocks1, blocks0);
     }
 
     for (; i + N <= seg_len; i += N, --inv_block) {
@@ -211,8 +219,7 @@ size_t IndexOfMin(D d, const T* HWY_RESTRICT in, size_t count) {
     // Resolve lanes: smallest value, then earliest block, then lowest lane.
     const T seg_min = ReduceMin(d, acc0);
     const Mask<D> is_min = Eq(acc0, Set(d, seg_min));
-    const TU best_inv =
-        ReduceMax(du, IfThenElseZero(RebindMask(du, is_min), blocks0));
+    const TU best_inv = MaskedReduceMax(du, RebindMask(du, is_min), blocks0);
     const Mask<D> winners = RebindMask(
         d, MaskedEq(RebindMask(du, is_min), blocks0, Set(du, best_inv)));
     const size_t min_block =
@@ -260,42 +267,59 @@ size_t IndexOfMax(D d, const T* HWY_RESTRICT in, size_t count) {
     const size_t seg_len = HWY_MIN(count - seg, max_blocks * N);
 
     Vec<D> acc0 = identity_vec;
-    Vec<D> acc1 = identity_vec;
     VFromD<decltype(du)> blocks0 = Set(du, inv_base);
-    VFromD<decltype(du)> blocks1 = Set(du, inv_base);
 
     size_t i = 0;
     TU inv_block = inv_base;
 
-    if (seg_len >= 2 * N) {
+    if (seg_len >= N) {
       acc0 = LoadU(d, in + seg);
-      acc1 = LoadU(d, in + seg + N);
-      blocks1 = Set(du, static_cast<TU>(inv_base - 1));
-      i = 2 * N;
-      inv_block = static_cast<TU>(inv_base - 2);
+      if constexpr (IsFloat<T>()) {
+        acc0 = IfThenElse(IsNaN(acc0), identity_vec, acc0);
+      }
+      i = N;
+      inv_block = static_cast<TU>(inv_base - 1);
 
-      for (; i + 2 * N <= seg_len;
-           i += 2 * N, inv_block = static_cast<TU>(inv_block - 2)) {
+      for (; i + 4 * N <= seg_len;
+           i += 4 * N, inv_block = static_cast<TU>(inv_block - 4)) {
         const Vec<D> v0 = LoadU(d, in + seg + i);
         const Vec<D> v1 = LoadU(d, in + seg + i + N);
-        const Mask<D> gt0 = Gt(v0, acc0);
-        const Mask<D> gt1 = Gt(v1, acc1);
-        if (HWY_UNLIKELY(!AllFalse(d, Or(gt0, gt1)))) {
-          acc0 = IfThenElse(gt0, v0, acc0);
-          acc1 = IfThenElse(gt1, v1, acc1);
-          blocks0 =
-              IfThenElse(RebindMask(du, gt0), Set(du, inv_block), blocks0);
-          blocks1 =
-              IfThenElse(RebindMask(du, gt1),
-                         Set(du, static_cast<TU>(inv_block - 1)), blocks1);
+        const Vec<D> v2 = LoadU(d, in + seg + i + 2 * N);
+        const Vec<D> v3 = LoadU(d, in + seg + i + 3 * N);
+        if constexpr (IsFloat<T>()) {
+          const Mask<D> any_gt = Or(Or(Gt(v0, acc0), Gt(v1, acc0)),
+                                    Or(Gt(v2, acc0), Gt(v3, acc0)));
+          if (HWY_UNLIKELY(!AllFalse(d, any_gt))) {
+            const auto update = [&](Vec<D> v, TU blk) {
+              const Mask<D> gt = Gt(v, acc0);
+              acc0 = IfThenElse(gt, v, acc0);
+              blocks0 = IfThenElse(RebindMask(du, gt), Set(du, blk), blocks0);
+            };
+            update(v0, inv_block);
+            update(v1, static_cast<TU>(inv_block - 1));
+            update(v2, static_cast<TU>(inv_block - 2));
+            update(v3, static_cast<TU>(inv_block - 3));
+          }
+        } else {
+          const Vec<D> m01 = Max(v0, v1);
+          const Vec<D> m23 = Max(v2, v3);
+          const Vec<D> m0123 = Max(m01, m23);
+          const Mask<D> any_gt = Gt(m0123, acc0);
+          if (HWY_UNLIKELY(!AllFalse(d, any_gt))) {
+            const VFromD<decltype(du)> b01 = IfThenElse(
+                RebindMask(du, Gt(v1, v0)),
+                Set(du, static_cast<TU>(inv_block - 1)), Set(du, inv_block));
+            const VFromD<decltype(du)> b23 =
+                IfThenElse(RebindMask(du, Gt(v3, v2)),
+                           Set(du, static_cast<TU>(inv_block - 3)),
+                           Set(du, static_cast<TU>(inv_block - 2)));
+            const VFromD<decltype(du)> b0123 =
+                IfThenElse(RebindMask(du, Gt(m23, m01)), b23, b01);
+            acc0 = Max(acc0, m0123);
+            blocks0 = IfThenElse(RebindMask(du, any_gt), b0123, blocks0);
+          }
         }
       }
-
-      const Mask<D> take1 =
-          Or(Gt(acc1, acc0),
-             And(Eq(acc0, acc1), RebindMask(d, Gt(blocks1, blocks0))));
-      acc0 = IfThenElse(take1, acc1, acc0);
-      blocks0 = IfThenElse(RebindMask(du, take1), blocks1, blocks0);
     }
 
     for (; i + N <= seg_len; i += N, --inv_block) {
@@ -315,8 +339,7 @@ size_t IndexOfMax(D d, const T* HWY_RESTRICT in, size_t count) {
 
     const T seg_max = ReduceMax(d, acc0);
     const Mask<D> is_max = Eq(acc0, Set(d, seg_max));
-    const TU best_inv =
-        ReduceMax(du, IfThenElseZero(RebindMask(du, is_max), blocks0));
+    const TU best_inv = MaskedReduceMax(du, RebindMask(du, is_max), blocks0);
     const Mask<D> winners = RebindMask(
         d, MaskedEq(RebindMask(du, is_max), blocks0, Set(du, best_inv)));
     const size_t min_block =
@@ -342,16 +365,16 @@ std::pair<T, T> MinMaxValue(D d, const T* HWY_RESTRICT in, size_t count) {
   const Vec<D> max_identity_vec = Set(d, max_identity);
 
   Vec<D> min0 = min_identity_vec;
-  Vec<D> min1 = min_identity_vec;
-  Vec<D> min2 = min_identity_vec;
-  Vec<D> min3 = min_identity_vec;
   Vec<D> max0 = max_identity_vec;
-  Vec<D> max1 = max_identity_vec;
-  Vec<D> max2 = max_identity_vec;
-  Vec<D> max3 = max_identity_vec;
 
   size_t i = 0;
   if (count >= 4 * N) {
+    Vec<D> min1 = min_identity_vec;
+    Vec<D> min2 = min_identity_vec;
+    Vec<D> min3 = min_identity_vec;
+    Vec<D> max1 = max_identity_vec;
+    Vec<D> max2 = max_identity_vec;
+    Vec<D> max3 = max_identity_vec;
     for (; i <= count - 4 * N; i += 4 * N) {
       const Vec<D> v0 = LoadU(d, in + i);
       const Vec<D> v1 = LoadU(d, in + i + N);
@@ -366,10 +389,9 @@ std::pair<T, T> MinMaxValue(D d, const T* HWY_RESTRICT in, size_t count) {
       max2 = Max(max2, v2);
       max3 = Max(max3, v3);
     }
+    min0 = Min(Min(min0, min1), Min(min2, min3));
+    max0 = Max(Max(max0, max1), Max(max2, max3));
   }
-
-  min0 = Min(Min(min0, min1), Min(min2, min3));
-  max0 = Max(Max(max0, max1), Max(max2, max3));
 
   for (; i + N < count; i += N) {
     const Vec<D> v = LoadU(d, in + i);
@@ -385,7 +407,7 @@ std::pair<T, T> MinMaxValue(D d, const T* HWY_RESTRICT in, size_t count) {
     } else {
       const Vec<D> v = LoadNOr(min_identity_vec, d, in, count);
       min0 = Min(min0, v);
-      max0 = Max(max0, IfThenElse(FirstN(d, count), v, max_identity_vec));
+      max0 = MaskedMaxOr(max0, FirstN(d, count), max0, v);
     }
   }
 
@@ -430,64 +452,98 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
     const T* HWY_RESTRICT seg_in = in + seg;
 
     Vec<D> min0 = min_identity_vec;
-    Vec<D> min1 = min_identity_vec;
     Vec<D> max0 = max_identity_vec;
-    Vec<D> max1 = max_identity_vec;
     VU min_blocks0 = Set(du, kInvBase);
-    VU min_blocks1 = Set(du, kInvBase);
     VU max_blocks0 = Set(du, kInvBase);
-    VU max_blocks1 = Set(du, kInvBase);
 
     size_t i = 0;
     TU inv_block = kInvBase;
 
-    if (seg_len >= 2 * N) {
-      min0 = max0 = LoadU(d, seg_in);
-      min1 = max1 = LoadU(d, seg_in + N);
-      min_blocks1 = max_blocks1 = Set(du, static_cast<TU>(kInvBase - 1));
-      i = 2 * N;
-      inv_block = static_cast<TU>(kInvBase - 2);
+    if (seg_len >= N) {
+      const Vec<D> init0 = LoadU(d, seg_in);
+      if constexpr (IsFloat<T>()) {
+        const Mask<D> nan0 = IsNaN(init0);
+        min0 = IfThenElse(nan0, min_identity_vec, init0);
+        max0 = IfThenElse(nan0, max_identity_vec, init0);
+      } else {
+        min0 = max0 = init0;
+      }
+      i = N;
+      inv_block = static_cast<TU>(kInvBase - 1);
 
-      for (; i + 2 * N <= seg_len; i += 2 * N) {
+      for (; i + 4 * N <= seg_len;
+           i += 4 * N, inv_block = static_cast<TU>(inv_block - 4)) {
         const Vec<D> v0 = LoadU(d, seg_in + i);
         const Vec<D> v1 = LoadU(d, seg_in + i + N);
+        const Vec<D> v2 = LoadU(d, seg_in + i + 2 * N);
+        const Vec<D> v3 = LoadU(d, seg_in + i + 3 * N);
 
-        const Mask<D> lt0 = Lt(v0, min0);
-        const Mask<D> lt1 = Lt(v1, min1);
-        const Mask<D> gt0 = Gt(v0, max0);
-        const Mask<D> gt1 = Gt(v1, max1);
-        if (!AllFalse(d, Or(Or(lt0, lt1), Or(gt0, gt1)))) {
-          const VU block0 = Set(du, inv_block);
-          const VU block1 = Set(du, static_cast<TU>(inv_block - 1));
-          min0 = IfThenElse(lt0, v0, min0);
-          min1 = IfThenElse(lt1, v1, min1);
-          max0 = IfThenElse(gt0, v0, max0);
-          max1 = IfThenElse(gt1, v1, max1);
-          min_blocks0 = IfThenElse(RebindMask(du, lt0), block0, min_blocks0);
-          min_blocks1 = IfThenElse(RebindMask(du, lt1), block1, min_blocks1);
-          max_blocks0 = IfThenElse(RebindMask(du, gt0), block0, max_blocks0);
-          max_blocks1 = IfThenElse(RebindMask(du, gt1), block1, max_blocks1);
+        if constexpr (IsFloat<T>()) {
+          const Mask<D> any_lt = Or(Or(Lt(v0, min0), Lt(v1, min0)),
+                                    Or(Lt(v2, min0), Lt(v3, min0)));
+          const Mask<D> any_gt = Or(Or(Gt(v0, max0), Gt(v1, max0)),
+                                    Or(Gt(v2, max0), Gt(v3, max0)));
+          if (HWY_UNLIKELY(!AllFalse(d, any_lt))) {
+            const auto update_min = [&](Vec<D> v, TU blk) {
+              const Mask<D> lt = Lt(v, min0);
+              min0 = IfThenElse(lt, v, min0);
+              min_blocks0 =
+                  IfThenElse(RebindMask(du, lt), Set(du, blk), min_blocks0);
+            };
+            update_min(v0, inv_block);
+            update_min(v1, static_cast<TU>(inv_block - 1));
+            update_min(v2, static_cast<TU>(inv_block - 2));
+            update_min(v3, static_cast<TU>(inv_block - 3));
+          }
+          if (HWY_UNLIKELY(!AllFalse(d, any_gt))) {
+            const auto update_max = [&](Vec<D> v, TU blk) {
+              const Mask<D> gt = Gt(v, max0);
+              max0 = IfThenElse(gt, v, max0);
+              max_blocks0 =
+                  IfThenElse(RebindMask(du, gt), Set(du, blk), max_blocks0);
+            };
+            update_max(v0, inv_block);
+            update_max(v1, static_cast<TU>(inv_block - 1));
+            update_max(v2, static_cast<TU>(inv_block - 2));
+            update_max(v3, static_cast<TU>(inv_block - 3));
+          }
+        } else {
+          const Vec<D> min01 = Min(v0, v1);
+          const Vec<D> min23 = Min(v2, v3);
+          const Vec<D> min0123 = Min(min01, min23);
+          const Mask<D> any_lt = Lt(min0123, min0);
+          if (HWY_UNLIKELY(!AllFalse(d, any_lt))) {
+            const VU b01 = IfThenElse(RebindMask(du, Lt(v1, v0)),
+                                      Set(du, static_cast<TU>(inv_block - 1)),
+                                      Set(du, inv_block));
+            const VU b23 = IfThenElse(RebindMask(du, Lt(v3, v2)),
+                                      Set(du, static_cast<TU>(inv_block - 3)),
+                                      Set(du, static_cast<TU>(inv_block - 2)));
+            const VU b0123 =
+                IfThenElse(RebindMask(du, Lt(min23, min01)), b23, b01);
+            min0 = Min(min0, min0123);
+            min_blocks0 =
+                IfThenElse(RebindMask(du, any_lt), b0123, min_blocks0);
+          }
+          const Vec<D> max01 = Max(v0, v1);
+          const Vec<D> max23 = Max(v2, v3);
+          const Vec<D> max0123 = Max(max01, max23);
+          const Mask<D> any_gt = Gt(max0123, max0);
+          if (HWY_UNLIKELY(!AllFalse(d, any_gt))) {
+            const VU b01 = IfThenElse(RebindMask(du, Gt(v1, v0)),
+                                      Set(du, static_cast<TU>(inv_block - 1)),
+                                      Set(du, inv_block));
+            const VU b23 = IfThenElse(RebindMask(du, Gt(v3, v2)),
+                                      Set(du, static_cast<TU>(inv_block - 3)),
+                                      Set(du, static_cast<TU>(inv_block - 2)));
+            const VU b0123 =
+                IfThenElse(RebindMask(du, Gt(max23, max01)), b23, b01);
+            max0 = Max(max0, max0123);
+            max_blocks0 =
+                IfThenElse(RebindMask(du, any_gt), b0123, max_blocks0);
+          }
         }
-        inv_block = static_cast<TU>(inv_block - 2);
       }
-
-      const Mask<D> min1_smaller = Lt(min1, min0);
-      const Mask<D> min_tie = Eq(min0, min1);
-      const Mask<D> min1_earlier = RebindMask(d, Gt(min_blocks1, min_blocks0));
-      const Mask<D> min1_tie_earlier = And(min_tie, min1_earlier);
-      const Mask<D> take_min1 = Or(min1_smaller, min1_tie_earlier);
-      min0 = IfThenElse(take_min1, min1, min0);
-      const MU take_min1_u = RebindMask(du, take_min1);
-      min_blocks0 = IfThenElse(take_min1_u, min_blocks1, min_blocks0);
-
-      const Mask<D> max1_larger = Gt(max1, max0);
-      const Mask<D> max_tie = Eq(max0, max1);
-      const Mask<D> max1_earlier = RebindMask(d, Gt(max_blocks1, max_blocks0));
-      const Mask<D> max1_tie_earlier = And(max_tie, max1_earlier);
-      const Mask<D> take_max1 = Or(max1_larger, max1_tie_earlier);
-      max0 = IfThenElse(take_max1, max1, max0);
-      const MU take_max1_u = RebindMask(du, take_max1);
-      max_blocks0 = IfThenElse(take_max1_u, max_blocks1, max_blocks0);
     }
 
     for (; i + N <= seg_len; i += N, --inv_block) {
@@ -503,13 +559,13 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
 
     if (i < seg_len) {
       const size_t n = seg_len - i;
-      const Vec<D> v = LoadNOr(min_identity_vec, d, seg_in + i, n);
+      const Mask<D> first_n = FirstN(d, n);
+      const Vec<D> v = LoadN(d, seg_in + i, n);
       const VU block = Set(du, inv_block);
-      const Mask<D> lt = Lt(v, min0);
-      const Vec<D> v_for_max = IfThenElse(FirstN(d, n), v, max_identity_vec);
-      const Mask<D> gt = Gt(v_for_max, max0);
+      const Mask<D> lt = MaskedLt(first_n, v, min0);
+      const Mask<D> gt = MaskedGt(first_n, v, max0);
       min0 = IfThenElse(lt, v, min0);
-      max0 = IfThenElse(gt, v_for_max, max0);
+      max0 = IfThenElse(gt, v, max0);
       min_blocks0 = IfThenElse(RebindMask(du, lt), block, min_blocks0);
       max_blocks0 = IfThenElse(RebindMask(du, gt), block, max_blocks0);
     }
@@ -517,8 +573,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
     const T seg_min = ReduceMin(d, min0);
     const Mask<D> is_min = Eq(min0, Set(d, seg_min));
     const MU is_min_u = RebindMask(du, is_min);
-    const VU min_candidates = IfThenElseZero(is_min_u, min_blocks0);
-    const TU min_inv = ReduceMax(du, min_candidates);
+    const TU min_inv = MaskedReduceMax(du, is_min_u, min_blocks0);
     const MU min_winners_u = MaskedEq(is_min_u, min_blocks0, Set(du, min_inv));
     const Mask<D> min_winners = RebindMask(d, min_winners_u);
     const size_t min_block = kMaxBlocks - static_cast<size_t>(min_inv);
@@ -528,8 +583,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
     const T seg_max = ReduceMax(d, max0);
     const Mask<D> is_max = Eq(max0, Set(d, seg_max));
     const MU is_max_u = RebindMask(du, is_max);
-    const VU max_candidates = IfThenElseZero(is_max_u, max_blocks0);
-    const TU max_inv = ReduceMax(du, max_candidates);
+    const TU max_inv = MaskedReduceMax(du, is_max_u, max_blocks0);
     const MU max_winners_u = MaskedEq(is_max_u, max_blocks0, Set(du, max_inv));
     const Mask<D> max_winners = RebindMask(d, max_winners_u);
     const size_t max_block = kMaxBlocks - static_cast<size_t>(max_inv);
