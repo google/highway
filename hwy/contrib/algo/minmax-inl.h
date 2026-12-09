@@ -456,7 +456,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
         const Mask<D> lt1 = Lt(v1, min1);
         const Mask<D> gt0 = Gt(v0, max0);
         const Mask<D> gt1 = Gt(v1, max1);
-        if (HWY_UNLIKELY(!AllFalse(d, Or(Or(lt0, lt1), Or(gt0, gt1))))) {
+        if (!AllFalse(d, Or(Or(lt0, lt1), Or(gt0, gt1)))) {
           const VU block0 = Set(du, inv_block);
           const VU block1 = Set(du, static_cast<TU>(inv_block - 1));
           min0 = IfThenElse(lt0, v0, min0);
