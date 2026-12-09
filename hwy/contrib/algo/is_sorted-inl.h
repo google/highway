@@ -62,12 +62,15 @@ bool IsSorted(D d, const T* HWY_RESTRICT in, size_t count, const Comp& comp) {
   const size_t num_pairs = count - 1;
 
   size_t i = 0;
-#if HWY_ARCH_X86 && HWY_TARGET <= HWY_AVX3
-  // On 64-byte AVX-512 vectors with 32/64-bit lanes, CombineSlideDownLanes<1>
-  // maps to a single valignd/valignq instruction, halving load-port traffic
-  // and avoiding cache-line-splitting offset-by-1 loads.
-  if constexpr (sizeof(T) >= 4 && HWY_MAX_LANES_D(D) * sizeof(T) >= 64) {
-    if (HWY_LIKELY(count >= 3 * N)) {
+#if (HWY_TARGET <= HWY_AVX3 || HWY_TARGET > HWY_SSE2) && \
+    HWY_TARGET != HWY_SCALAR
+  // On 64-byte AVX-512 vectors with 32/64-bit lanes (valignd/valignq) and on
+  // non-x86 targets, CombineSlideDownLanes<1> halves load-port traffic and
+  // avoids cache-line-splitting offset-by-1 loads.
+  if constexpr (HWY_MAX_LANES_D(D) > 1 &&
+                (HWY_TARGET > HWY_SSE2 ||
+                 (sizeof(T) >= 4 && HWY_MAX_LANES_D(D) * sizeof(T) >= 64))) {
+    if (HWY_LIKELY(N > 1 && count >= 3 * N)) {
       Vec<D> v0 = LoadU(d, in);
       for (; i + 3 * N <= count; i += 2 * N) {
         const Vec<D> v1 = LoadU(d, in + i + N);
