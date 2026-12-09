@@ -87,8 +87,48 @@ static const int* BaseCTestLifetimeBound(const int* p HWY_LIFETIME_BOUND) {
   return p;
 }
 
+#if HWY_COMPILER_CLANG >= 1700 && defined(__has_warning)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wunsafe-buffer-usage"
+#define HWY_TEST_POP_UNSAFE_BUFFERS_DIAG 1
+#endif
+#endif
+
+static int BaseCTestUnsafeBuffers(int* buf, size_t offset) {
+  /* SAFETY: Caller passes a 4-element array and `offset` == 1. */
+  int* p1 = HWY_UNSAFE_BUFFERS(buf + offset);
+  int* p2 = buf;
+  int* p3;
+  int* p4;
+  /* SAFETY: `offset` == 1 < 4, so `buf[offset]` is in bounds. */
+  HWY_UNSAFE_BUFFERS(buf[offset] = 11;)
+  /* SAFETY: `offset` == 1 < 4, so `p2 + offset` is in bounds. */
+  HWY_UNSAFE_BUFFERS(p2 += offset;)
+  *p2 += 1;
+  /* SAFETY: `offset + 1` == 2 < 4, so `p3[0]` and `p3[1]` are in bounds. */
+  HWY_UNSAFE_BUFFERS(
+      p3 = buf + offset + 1;
+      p3[0] = 22;
+      p3[1] = 30;
+  )
+  /* SAFETY: `offset + 1` == 2 < 4, so `p4[1]` (`buf[3]`) is in bounds. */
+  HWY_UNSAFE_BUFFERS_BEGIN
+  p4 = buf + offset + 1;
+  p4[1] += 3;
+  HWY_UNSAFE_BUFFERS_END
+  /* SAFETY: `p4` points to `buf[2]`, so `p4[1]` (`buf[3]`) is in bounds. */
+  return *p1 + *p3 + HWY_UNSAFE_BUFFERS(p4[1]);
+}
+
+#ifdef HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#pragma clang diagnostic pop
+#undef HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#endif
+
 int main(void) {
   static const int kValues[4] = {HWY_REP4(2)};
+  int unsafe_buf[4] = {0, 0, 0, 0};
   int HWY_CONCAT(local_, 1) = BaseCTestAdd(1, 2);
   int checked = 0;
   const char* version = HWY_STR(HWY_MAJOR);
@@ -101,6 +141,10 @@ int main(void) {
   if (func[0] == '\0') return 5;
   if (BaseCTestTargetAttr(4) != 5) return 6;
   if (*BaseCTestLifetimeBound(kValues) != 2) return 7;
+  if (BaseCTestUnsafeBuffers(unsafe_buf, 1) != 67) return 8;
+  if (unsafe_buf[1] != 12 || unsafe_buf[2] != 22 || unsafe_buf[3] != 33) {
+    return 9;
+  }
   BaseCTestPrint("%s %s", version, func);
   printf("Highway %d.%d.%d debug=%d arch_max_bytes=%d\n", HWY_MAJOR, HWY_MINOR,
          HWY_PATCH, HWY_IS_DEBUG_BUILD, HWY_ARCH_MAX_BYTES);

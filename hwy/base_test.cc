@@ -1431,6 +1431,93 @@ HWY_NOINLINE void TestAllSpecialFloat() {
   test(bfloat16_t());
 }
 
+// Exercises HWY_UNSAFE_BUFFERS* with the build's default diagnostic settings
+// (including when -Wunsafe-buffer-usage is disabled).
+template <typename T>
+HWY_NOINLINE T UnsafeBuffersDefault(T* buf, size_t offset) {
+  // SAFETY: Caller passes a 4-element array and `offset` == 1.
+  T* p1 = HWY_UNSAFE_BUFFERS(buf + offset);
+  // SAFETY: `offset` == 1 < 4, so `buf[offset]` is in bounds.
+  HWY_UNSAFE_BUFFERS(buf[offset] = T{11};)
+
+  T* p2 = buf;
+  // SAFETY: `offset` == 1 < 4, so `p2 + offset` is in bounds.
+  HWY_UNSAFE_BUFFERS(p2 += offset;)
+  *p2 += T{1};
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p3[0]` and `p3[1]` are in bounds.
+  HWY_UNSAFE_BUFFERS(T* p3 = buf + offset + 1; T a = T{20}, b = T{2};
+                     p3[0] = a + b; p3[1] = T{30};)
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p4[1]` (`buf[3]`) is in bounds.
+  HWY_UNSAFE_BUFFERS_BEGIN
+  T* p4 = buf + offset + 1;
+  p4[1] += T{3};
+  HWY_UNSAFE_BUFFERS_END
+  // `p4` remains in scope after HWY_UNSAFE_BUFFERS_END.
+  // SAFETY: `p4` points to `buf[2]`, so `p4[1]` (`buf[3]`) is in bounds.
+  return *p1 + HWY_UNSAFE_BUFFERS(p4[1]);
+}
+
+// Forces -Wunsafe-buffer-usage on (overriding warning suppression mappings) so
+// this fails to compile if HWY_UNSAFE_BUFFERS* stops suppressing.
+#if HWY_COMPILER_CLANG >= 1700 && defined(__has_warning)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wunsafe-buffer-usage"
+#define HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#endif
+#endif
+
+template <typename T>
+HWY_NOINLINE T UnsafeBuffersEnforced(T* buf, size_t offset) {
+  // SAFETY: Caller passes a 4-element array and `offset` == 1.
+  T* p1 = HWY_UNSAFE_BUFFERS(buf + offset);
+  // SAFETY: `offset` == 1 < 4, so `buf[offset]` is in bounds.
+  HWY_UNSAFE_BUFFERS(buf[offset] = T{11};)
+
+  T* p2 = buf;
+  // SAFETY: `offset` == 1 < 4, so `p2 + offset` is in bounds.
+  HWY_UNSAFE_BUFFERS(p2 += offset;)
+  *p2 += T{1};
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p3[0]` and `p3[1]` are in bounds.
+  HWY_UNSAFE_BUFFERS(T* p3 = buf + offset + 1; T a = T{20}, b = T{2};
+                     p3[0] = a + b; p3[1] = T{30};)
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p4[1]` (`buf[3]`) is in bounds.
+  HWY_UNSAFE_BUFFERS_BEGIN
+  T* p4 = buf + offset + 1;
+  p4[1] += T{3};
+  HWY_UNSAFE_BUFFERS_END
+  // `p4` remains in scope after HWY_UNSAFE_BUFFERS_END.
+  // SAFETY: `p4` points to `buf[2]`, so `p4[1]` (`buf[3]`) is in bounds.
+  return *p1 + HWY_UNSAFE_BUFFERS(p4[1]);
+}
+
+#ifdef HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#pragma clang diagnostic pop
+#undef HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#endif
+
+HWY_NOINLINE void TestAllUnsafeBuffers() {
+  const size_t offset = static_cast<size_t>(Unpredictable1());
+  {
+    int buf[4] = {0, 0, 0, 0};
+    HWY_ASSERT_EQ(45, UnsafeBuffersDefault(buf, offset));
+    HWY_ASSERT_EQ(12, buf[1]);
+    HWY_ASSERT_EQ(22, buf[2]);
+    HWY_ASSERT_EQ(33, buf[3]);
+  }
+  {
+    int buf[4] = {0, 0, 0, 0};
+    HWY_ASSERT_EQ(45, UnsafeBuffersEnforced(buf, offset));
+    HWY_ASSERT_EQ(12, buf[1]);
+    HWY_ASSERT_EQ(22, buf[2]);
+    HWY_ASSERT_EQ(33, buf[3]);
+  }
+}
+
 }  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
@@ -1530,6 +1617,7 @@ HWY_EXPORT_AND_TEST_P(BaseTest, TestAllScalarByteSwap);
 HWY_EXPORT_AND_TEST_P(BaseTest, TestAllNativeFromLittleEndian);
 HWY_EXPORT_AND_TEST_P(BaseTest, TestAllScalarLoadStoreULittleEndian);
 HWY_EXPORT_AND_TEST_P(BaseTest, TestAllSpecialFloat);
+HWY_EXPORT_AND_TEST_P(BaseTest, TestAllUnsafeBuffers);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy

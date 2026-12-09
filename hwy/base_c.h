@@ -295,6 +295,27 @@
 // 4 instances of a given literal value, useful as input to LoadDup128.
 #define HWY_REP4(literal) literal, literal, literal, literal
 
+// Suppresses unsafe-buffers for a region of code. Must prefix with
+// `// SAFETY:` explaining why it is safe.
+// `#pragma clang unsafe_buffer_usage` was added in Clang 17; Clang 16 and
+// Apple LLVM 15.3 have the attribute without the pragma, hence gate on version
+// and `__has_warning`.
+#if HWY_COMPILER_CLANG >= 1700 && defined(__has_warning)
+#if __has_warning("-Wunsafe-buffer-usage")
+#define HWY_UNSAFE_BUFFERS_BEGIN _Pragma("clang unsafe_buffer_usage begin")
+#define HWY_UNSAFE_BUFFERS_END _Pragma("clang unsafe_buffer_usage end")
+#endif
+#endif
+#ifndef HWY_UNSAFE_BUFFERS_BEGIN
+#define HWY_UNSAFE_BUFFERS_BEGIN
+#define HWY_UNSAFE_BUFFERS_END
+#endif
+
+// Suppresses unsafe-buffers for the single- or multi-line code 'argument'.
+// Must prefix with `// SAFETY:` explaining why it is safe.
+#define HWY_UNSAFE_BUFFERS(...) \
+  HWY_UNSAFE_BUFFERS_BEGIN __VA_ARGS__ HWY_UNSAFE_BUFFERS_END
+
 //------------------------------------------------------------------------------
 // Debug builds
 
