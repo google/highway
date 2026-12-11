@@ -73,7 +73,7 @@ DEFINE_MATH_TEST(Log2,
   std::log2,  CallLog2,  +FLT_MIN,   +FLT_MAX,    2,
   std::log2,  CallLog2,  +DBL_MIN,   +DBL_MAX,    2)
 DEFINE_MATH_TEST(Cbrt,
-  std::cbrt, CallCbrt, -FLT_MAX, +FLT_MAX, 6,
+  std::cbrt, CallCbrt, -FLT_MAX, +FLT_MAX, 1,
   std::cbrt, CallCbrt, -DBL_MAX, +DBL_MAX, 6)
 // Use double-precision reference for f32 Tgamma: glibc 2.27 tgammaf has up to
 // 5-6 ULP error, which adds to Highway's error and exceeds the 6 ULP limit.
