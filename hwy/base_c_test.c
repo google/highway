@@ -73,7 +73,11 @@ HWY_NODISCARD static HWY_INLINE int BaseCTestSum(const int* HWY_RESTRICT p,
   for (i = 0; i < n; ++i) {
     sum += aligned[i];
   }
-  return sum / 2;
+  HWY_NOUNROLL
+  for (i = 0; i < n; ++i) {
+    sum += aligned[i];
+  }
+  return sum / 3;
 }
 
 HWY_API int BaseCTestMax(int a, int b) { return HWY_MAX(a, b); }
