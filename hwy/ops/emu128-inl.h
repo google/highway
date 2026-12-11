@@ -156,6 +156,7 @@ HWY_INLINE VFromD<DTo> ZeroExtendResizeBitCastImpl(FromSizeTag /* from_size_tag 
 template <class D, typename T2>
 HWY_API VFromD<D> Set(D d, const T2 t) {
   VFromD<D> v;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     v.raw[i] = ConvertScalarTo<TFromD<D>>(t);
   }
@@ -239,6 +240,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D /*d*/, TFromD<D> t0, TFromD<D> t1) {
 template <class D, typename T = TFromD<D>, typename T2>
 HWY_API VFromD<D> Iota(D d, T2 first) {
   VFromD<D> v;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     v.raw[i] = AddWithWraparound(static_cast<T>(first), i);
   }
@@ -254,6 +256,7 @@ HWY_API Vec128<T, N> Not(Vec128<T, N> v) {
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
   VFromD<decltype(du)> vu = BitCast(du, v);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     vu.raw[i] = static_cast<TU>(~vu.raw[i]);
   }
@@ -267,6 +270,7 @@ HWY_API Vec128<T, N> And(Vec128<T, N> a, Vec128<T, N> b) {
   const RebindToUnsigned<decltype(d)> du;
   auto au = BitCast(du, a);
   auto bu = BitCast(du, b);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     au.raw[i] &= bu.raw[i];
   }
@@ -290,6 +294,7 @@ HWY_API Vec128<T, N> Or(Vec128<T, N> a, Vec128<T, N> b) {
   const RebindToUnsigned<decltype(d)> du;
   auto au = BitCast(du, a);
   auto bu = BitCast(du, b);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     au.raw[i] |= bu.raw[i];
   }
@@ -307,6 +312,7 @@ HWY_API Vec128<T, N> Xor(Vec128<T, N> a, Vec128<T, N> b) {
   const RebindToUnsigned<decltype(d)> du;
   auto au = BitCast(du, a);
   auto bu = BitCast(du, b);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     au.raw[i] ^= bu.raw[i];
   }
@@ -355,6 +361,7 @@ HWY_API Vec128<T, N> CopySignToAbs(Vec128<T, N> abs, Vec128<T, N> sign) {
 // ------------------------------ BroadcastSignBit
 template <typename T, size_t N>
 HWY_API Vec128<T, N> BroadcastSignBit(Vec128<T, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = ScalarShr(v.raw[i], sizeof(T) * 8 - 1);
   }
@@ -391,6 +398,7 @@ VFromD<D> VecFromMask(D /* tag */, MFromD<D> mask) {
 template <class D>
 uint64_t BitsFromMask(D d, MFromD<D> mask) {
   uint64_t bits = 0;
+  HWY_NOUNROLL
   for (size_t i = 0; i < Lanes(d); ++i) {
     bits |= mask.bits[i] ? (1ull << i) : 0;
   }
@@ -400,6 +408,7 @@ uint64_t BitsFromMask(D d, MFromD<D> mask) {
 template <class D>
 HWY_API MFromD<D> FirstN(D d, size_t n) {
   MFromD<D> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     m.bits[i] = MFromD<D>::FromBool(i < n);
   }
@@ -433,6 +442,7 @@ HWY_API Vec128<T, N> IfNegativeThenElse(Vec128<T, N> v, Vec128<T, N> yes,
   const RebindToSigned<decltype(d)> di;
   const auto vi = BitCast(di, v);
 
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = vi.raw[i] < 0 ? yes.raw[i] : no.raw[i];
   }
@@ -485,6 +495,7 @@ template <int kBits, typename T, size_t N>
 HWY_API Vec128<T, N> ShiftLeft(Vec128<T, N> v) {
   static_assert(0 <= kBits && kBits < sizeof(T) * 8, "Invalid shift");
   using TU = hwy::MakeUnsigned<T>;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const TU raw_u = static_cast<TU>(v.raw[i]);
     const auto shifted = raw_u << kBits;  // separate line to avoid MSVC warning
@@ -498,6 +509,7 @@ HWY_API Vec128<T, N> ShiftRight(Vec128<T, N> v) {
   static_assert(0 <= kBits && kBits < sizeof(T) * 8, "Invalid shift");
   // Signed right shift is now guaranteed to be arithmetic (rounding toward
   // negative infinity, i.e. shifting in the sign bit).
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = ScalarShr(v.raw[i], kBits);
   }
@@ -523,6 +535,7 @@ HWY_API Vec128<T, N> RotateRight(const Vec128<T, N> v) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> ShiftLeftSame(Vec128<T, N> v, int bits) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const auto shifted = static_cast<hwy::MakeUnsigned<T>>(v.raw[i]) << bits;
     v.raw[i] = static_cast<T>(shifted);
@@ -532,6 +545,7 @@ HWY_API Vec128<T, N> ShiftLeftSame(Vec128<T, N> v, int bits) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> ShiftRightSame(Vec128<T, N> v, int bits) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = ScalarShr(v.raw[i], bits);
   }
@@ -543,6 +557,7 @@ HWY_API Vec128<T, N> ShiftRightSame(Vec128<T, N> v, int bits) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> operator<<(Vec128<T, N> v, Vec128<T, N> bits) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const auto shifted = static_cast<hwy::MakeUnsigned<T>>(v.raw[i])
                          << bits.raw[i];
@@ -553,6 +568,7 @@ HWY_API Vec128<T, N> operator<<(Vec128<T, N> v, Vec128<T, N> bits) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> operator>>(Vec128<T, N> v, Vec128<T, N> bits) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = ScalarShr(v.raw[i], static_cast<int>(bits.raw[i]));
   }
@@ -568,6 +584,7 @@ namespace detail {
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> AddImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const uint64_t a64 = static_cast<uint64_t>(a.raw[i]);
     const uint64_t b64 = static_cast<uint64_t>(b.raw[i]);
@@ -578,6 +595,7 @@ HWY_INLINE Vec128<T, N> AddImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> SubImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const uint64_t a64 = static_cast<uint64_t>(a.raw[i]);
     const uint64_t b64 = static_cast<uint64_t>(b.raw[i]);
@@ -589,6 +607,7 @@ HWY_INLINE Vec128<T, N> SubImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> AddImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] += b.raw[i];
   }
@@ -598,6 +617,7 @@ HWY_INLINE Vec128<T, N> AddImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> SubImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] -= b.raw[i];
   }
@@ -620,6 +640,7 @@ HWY_API Vec128<T, N> operator+(Vec128<T, N> a, Vec128<T, N> b) {
 template <size_t N>
 HWY_API Vec128<uint64_t, (N + 7) / 8> SumsOf8(Vec128<uint8_t, N> v) {
   Vec128<uint64_t, (N + 7) / 8> sums;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     sums.raw[i / 8] += v.raw[i];
   }
@@ -629,6 +650,7 @@ HWY_API Vec128<uint64_t, (N + 7) / 8> SumsOf8(Vec128<uint8_t, N> v) {
 template <size_t N>
 HWY_API Vec128<int64_t, (N + 7) / 8> SumsOf8(Vec128<int8_t, N> v) {
   Vec128<int64_t, (N + 7) / 8> sums;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     sums.raw[i / 8] += v.raw[i];
   }
@@ -640,6 +662,7 @@ template <typename T, size_t N, HWY_IF_T_SIZE_ONE_OF(T, (1 << 1) | (1 << 2)),
           HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> SaturatedAdd(Vec128<T, N> a, Vec128<T, N> b) {
   using TW = MakeSigned<MakeWide<T>>;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = static_cast<T>(HWY_MIN(
         HWY_MAX(hwy::LowestValue<T>(), static_cast<TW>(a.raw[i]) + b.raw[i]),
@@ -653,6 +676,7 @@ template <typename T, size_t N, HWY_IF_T_SIZE_ONE_OF(T, (1 << 1) | (1 << 2)),
           HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> SaturatedSub(Vec128<T, N> a, Vec128<T, N> b) {
   using TW = MakeSigned<MakeWide<T>>;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = static_cast<T>(HWY_MIN(
         HWY_MAX(hwy::LowestValue<T>(), static_cast<TW>(a.raw[i]) - b.raw[i]),
@@ -677,6 +701,7 @@ HWY_API Vec128<T, N> SaturatedSub(Vec128<T, N> a, Vec128<T, N> b) {
 
 template <typename T, size_t N, HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> AverageRound(Vec128<T, N> a, Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const T a_val = a.raw[i];
     const T b_val = b.raw[i];
@@ -689,6 +714,7 @@ HWY_API Vec128<T, N> AverageRound(Vec128<T, N> a, Vec128<T, N> b) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> Abs(Vec128<T, N> a) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = ScalarAbs(a.raw[i]);
   }
@@ -703,6 +729,7 @@ namespace detail {
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MinImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = HWY_MIN(a.raw[i], b.raw[i]);
   }
@@ -711,6 +738,7 @@ HWY_INLINE Vec128<T, N> MinImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MaxImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = HWY_MAX(a.raw[i], b.raw[i]);
   }
@@ -720,6 +748,7 @@ HWY_INLINE Vec128<T, N> MaxImpl(hwy::NonFloatTag /*tag*/, Vec128<T, N> a,
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MinImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (ScalarIsNaN(a.raw[i])) {
       a.raw[i] = b.raw[i];
@@ -734,6 +763,7 @@ HWY_INLINE Vec128<T, N> MinImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MaxImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (ScalarIsNaN(a.raw[i])) {
       a.raw[i] = b.raw[i];
@@ -796,6 +826,7 @@ namespace detail {
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MulImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] *= b.raw[i];
   }
@@ -804,6 +835,7 @@ HWY_INLINE Vec128<T, N> MulImpl(hwy::FloatTag /*tag*/, Vec128<T, N> a,
 
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MulImpl(SignedTag /*tag*/, Vec128<T, N> a, Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = static_cast<T>(static_cast<uint64_t>(a.raw[i]) *
                               static_cast<uint64_t>(b.raw[i]));
@@ -814,6 +846,7 @@ HWY_INLINE Vec128<T, N> MulImpl(SignedTag /*tag*/, Vec128<T, N> a, Vec128<T, N> 
 template <typename T, size_t N>
 HWY_INLINE Vec128<T, N> MulImpl(UnsignedTag /*tag*/, Vec128<T, N> a,
                             Vec128<T, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = static_cast<T>(static_cast<uint64_t>(a.raw[i]) *
                               static_cast<uint64_t>(b.raw[i]));
@@ -843,6 +876,7 @@ HWY_API Vec128<T, N> operator*(Vec128<T, N> a, Vec128<T, N> b) {
 template <typename T, size_t N, HWY_IF_FLOAT(T)>
 HWY_API Vec128<T, N> operator/(Vec128<T, N> a, Vec128<T, N> b) {
   const T inf = PositiveInfOrHighestValue<T>();
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const T den = b.raw[i];
     if (den == T{0}) {
@@ -867,6 +901,7 @@ template <class T, size_t N,
           HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> MulHigh(Vec128<T, N> a, Vec128<T, N> b) {
   using TW = MakeWide<T>;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = static_cast<T>(
         (static_cast<TW>(a.raw[i]) * static_cast<TW>(b.raw[i])) >>
@@ -896,6 +931,7 @@ HWY_API Vec128<T> MulHigh(Vec128<T> a, Vec128<T> b) {
 template <size_t N>
 HWY_API Vec128<int16_t, N> MulFixedPoint15(Vec128<int16_t, N> a,
                                            Vec128<int16_t, N> b) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     a.raw[i] = static_cast<int16_t>((a.raw[i] * b.raw[i] + 16384) >> 15);
   }
@@ -910,6 +946,7 @@ HWY_API Vec128<MakeWide<T>, (N + 1) / 2> MulEven(Vec128<T, N> a,
                                                  Vec128<T, N> b) {
   using TW = MakeWide<T>;
   Vec128<TW, (N + 1) / 2> mul;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i += 2) {
     const TW a_wide = a.raw[i];
     mul.raw[i / 2] = static_cast<TW>(a_wide * b.raw[i]);
@@ -925,6 +962,7 @@ HWY_API Vec128<MakeWide<T>, (N + 1) / 2> MulOdd(Vec128<T, N> a,
                                                 Vec128<T, N> b) {
   using TW = MakeWide<T>;
   Vec128<TW, (N + 1) / 2> mul;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i += 2) {
     const TW a_wide = a.raw[i + 1];
     mul.raw[i / 2] = static_cast<TW>(a_wide * b.raw[i + 1]);
@@ -934,6 +972,7 @@ HWY_API Vec128<MakeWide<T>, (N + 1) / 2> MulOdd(Vec128<T, N> a,
 
 template <size_t N>
 HWY_API Vec128<float, N> ApproximateReciprocal(Vec128<float, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // Zero inputs are allowed, but callers are responsible for replacing the
     // return value with something else (typically using IfThenElse). This check
@@ -979,6 +1018,7 @@ HWY_API Vec128<T, N> NegMulSub(Vec128<T, N> mul, Vec128<T, N> x,
 
 template <size_t N>
 HWY_API Vec128<float, N> ApproximateReciprocalSqrt(Vec128<float, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const float half = v.raw[i] * 0.5f;
     // Initial guess based on log2(f)
@@ -1025,6 +1065,7 @@ static HWY_INLINE double ScalarSqrt(double v) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> Sqrt(Vec128<T, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = detail::ScalarSqrt(v.raw[i]);
   }
@@ -1038,6 +1079,7 @@ HWY_API Vec128<T, N> Round(Vec128<T, N> v) {
   using TI = MakeSigned<T>;
   const T k0 = ConvertScalarTo<T>(0);
   const Vec128<T, N> a = Abs(v);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (!(a.raw[i] < MantissaEnd<T>())) {  // Huge or NaN
       continue;
@@ -1075,6 +1117,7 @@ HWY_API Vec128<MakeSigned<T>, N> NearestInt(Vec128<T, N> v) {
 
   const Vec128<T, N> abs = Abs(v);
   Vec128<TI, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const bool signbit = ScalarSignBit(v.raw[i]);
 
@@ -1116,6 +1159,7 @@ HWY_API VFromD<DI32> DemoteToNearestInt(DI32 /*di32*/,
 
   const VFromD<Rebind<double, DI32>> abs = Abs(v);
   VFromD<DI32> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const bool signbit = ScalarSignBit(v.raw[i]);
 
@@ -1152,6 +1196,7 @@ template <typename T, size_t N>
 HWY_API Vec128<T, N> Trunc(Vec128<T, N> v) {
   using TI = MakeSigned<T>;
   const Vec128<T, N> abs = Abs(v);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (!(abs.raw[i] <= MantissaEnd<T>())) {  // Huge or NaN
       continue;
@@ -1176,6 +1221,7 @@ Vec128<Float, N> Ceil(Vec128<Float, N> v) {
   const Bits kMantissaMask = MantissaMask<Float>();
   const Bits kBias = kExponentMask / 2;
 
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const bool positive = v.raw[i] > Float(0.0);
 
@@ -1219,6 +1265,7 @@ Vec128<Float, N> Floor(Vec128<Float, N> v) {
   const Bits kMantissaMask = MantissaMask<Float>();
   const Bits kBias = kExponentMask / 2;
 
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const bool negative = v.raw[i] < Float(0.0);
 
@@ -1257,6 +1304,7 @@ Vec128<Float, N> Floor(Vec128<Float, N> v) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> IsNaN(Vec128<T, N> v) {
   Mask128<T, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // std::isnan returns false for 0x7F..FF in clang AVX3 builds, so DIY.
     ret.bits[i] = Mask128<T, N>::FromBool(ScalarIsNaN(v.raw[i]));
@@ -1269,6 +1317,7 @@ HWY_API Mask128<T, N> IsNaN(Vec128<T, N> v) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> operator==(Vec128<T, N> a, Vec128<T, N> b) {
   Mask128<T, N> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     m.bits[i] = Mask128<T, N>::FromBool(a.raw[i] == b.raw[i]);
   }
@@ -1278,6 +1327,7 @@ HWY_API Mask128<T, N> operator==(Vec128<T, N> a, Vec128<T, N> b) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> operator!=(Vec128<T, N> a, Vec128<T, N> b) {
   Mask128<T, N> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     m.bits[i] = Mask128<T, N>::FromBool(a.raw[i] != b.raw[i]);
   }
@@ -1293,6 +1343,7 @@ HWY_API Mask128<T, N> TestBit(Vec128<T, N> v, Vec128<T, N> bit) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> operator<(Vec128<T, N> a, Vec128<T, N> b) {
   Mask128<T, N> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     m.bits[i] = Mask128<T, N>::FromBool(a.raw[i] < b.raw[i]);
   }
@@ -1301,6 +1352,7 @@ HWY_API Mask128<T, N> operator<(Vec128<T, N> a, Vec128<T, N> b) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> operator>(Vec128<T, N> a, Vec128<T, N> b) {
   Mask128<T, N> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     m.bits[i] = Mask128<T, N>::FromBool(a.raw[i] > b.raw[i]);
   }
@@ -1310,6 +1362,7 @@ HWY_API Mask128<T, N> operator>(Vec128<T, N> a, Vec128<T, N> b) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> operator<=(Vec128<T, N> a, Vec128<T, N> b) {
   Mask128<T, N> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     m.bits[i] = Mask128<T, N>::FromBool(a.raw[i] <= b.raw[i]);
   }
@@ -1318,6 +1371,7 @@ HWY_API Mask128<T, N> operator<=(Vec128<T, N> a, Vec128<T, N> b) {
 template <typename T, size_t N>
 HWY_API Mask128<T, N> operator>=(Vec128<T, N> a, Vec128<T, N> b) {
   Mask128<T, N> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     m.bits[i] = Mask128<T, N>::FromBool(a.raw[i] >= b.raw[i]);
   }
@@ -1480,6 +1534,7 @@ HWY_API void StoreU(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p) {
 template <class D>
 HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D d,
                           TFromD<D>* HWY_RESTRICT p) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     if (m.bits[i]) p[i] = v.raw[i];
   }
@@ -1577,9 +1632,11 @@ template <class D>
 HWY_API VFromD<D> ConcatEven(D d, VFromD<D> hi, VFromD<D> lo) {
   const Half<decltype(d)> dh;
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(dh); ++i) {
     ret.raw[i] = lo.raw[2 * i];
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(dh); ++i) {
     ret.raw[MaxLanes(dh) + i] = hi.raw[2 * i];
   }
@@ -1598,9 +1655,11 @@ template <class D>
 HWY_EMU128_CONCAT_INLINE VFromD<D> ConcatOdd(D d, VFromD<D> hi, VFromD<D> lo) {
   const Half<decltype(d)> dh;
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(dh); ++i) {
     ret.raw[i] = lo.raw[2 * i + 1];
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(dh); ++i) {
     ret.raw[MaxLanes(dh) + i] = hi.raw[2 * i + 1];
   }
@@ -1699,6 +1758,7 @@ HWY_API void LoadInterleaved2(D d, const T* HWY_RESTRICT unaligned,
                               VFromD<D>& v0, VFromD<D>& v1) {
   alignas(16) T buf0[MaxLanes(d)];
   alignas(16) T buf1[MaxLanes(d)];
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     buf0[i] = *unaligned++;
     buf1[i] = *unaligned++;
@@ -1713,6 +1773,7 @@ HWY_API void LoadInterleaved3(D d, const T* HWY_RESTRICT unaligned,
   alignas(16) T buf0[MaxLanes(d)];
   alignas(16) T buf1[MaxLanes(d)];
   alignas(16) T buf2[MaxLanes(d)];
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     buf0[i] = *unaligned++;
     buf1[i] = *unaligned++;
@@ -1731,6 +1792,7 @@ HWY_API void LoadInterleaved4(D d, const T* HWY_RESTRICT unaligned,
   alignas(16) T buf1[MaxLanes(d)];
   alignas(16) T buf2[MaxLanes(d)];
   alignas(16) T buf3[MaxLanes(d)];
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     buf0[i] = *unaligned++;
     buf1[i] = *unaligned++;
@@ -1748,6 +1810,7 @@ HWY_API void LoadInterleaved4(D d, const T* HWY_RESTRICT unaligned,
 template <class D>
 HWY_API void StoreInterleaved2(VFromD<D> v0, VFromD<D> v1, D d,
                                TFromD<D>* HWY_RESTRICT unaligned) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     *unaligned++ = v0.raw[i];
     *unaligned++ = v1.raw[i];
@@ -1757,6 +1820,7 @@ HWY_API void StoreInterleaved2(VFromD<D> v0, VFromD<D> v1, D d,
 template <class D>
 HWY_API void StoreInterleaved3(VFromD<D> v0, VFromD<D> v1, VFromD<D> v2, D d,
                                TFromD<D>* HWY_RESTRICT unaligned) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     *unaligned++ = v0.raw[i];
     *unaligned++ = v1.raw[i];
@@ -1768,6 +1832,7 @@ template <class D>
 HWY_API void StoreInterleaved4(VFromD<D> v0, VFromD<D> v1, VFromD<D> v2,
                                VFromD<D> v3, D d,
                                TFromD<D>* HWY_RESTRICT unaligned) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     *unaligned++ = v0.raw[i];
     *unaligned++ = v1.raw[i];
@@ -1895,6 +1960,7 @@ template <class DTo, typename TFrom, HWY_IF_NOT_SPECIAL_FLOAT(TFrom)>
 HWY_API VFromD<DTo> PromoteTo(DTo d, Vec128<TFrom, HWY_MAX_LANES_D(DTo)> from) {
   static_assert(sizeof(TFromD<DTo>) > sizeof(TFrom), "Not promoting");
   VFromD<DTo> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     // For bits Y > X, floatX->floatY and intX->intY are always representable.
     ret.raw[i] = detail::CastValueForPromoteTo<TFromD<DTo>>(
@@ -1912,6 +1978,7 @@ HWY_API VFromD<DTo> PromoteTo(DTo d, Vec128<TFrom, HWY_MAX_LANES_D(DTo)> from) {
 template <class D64, HWY_IF_UI64_D(D64)>
 HWY_API VFromD<D64> PromoteInRangeTo(D64 d64, VFromD<Rebind<float, D64>> v) {
   VFromD<D64> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d64); ++i) {
     ret.raw[i] = detail::CastValueForInRangeF2IConv<TFromD<D64>>(v.raw[i]);
   }
@@ -1923,6 +1990,7 @@ HWY_API VFromD<D64> PromoteInRangeTo(D64 d64, VFromD<Rebind<float, D64>> v) {
 template <class D, HWY_IF_F32_D(D)>
 HWY_API VFromD<D> DemoteTo(D d, VFromD<Rebind<double, D>> from) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     // IEEE-754 conversion, same as other targets: values that overflow, and
     // infinities, become +/-inf. This is not UB because infinity is
@@ -1934,6 +2002,7 @@ HWY_API VFromD<D> DemoteTo(D d, VFromD<Rebind<double, D>> from) {
 template <class D, HWY_IF_UI32_D(D)>
 HWY_API VFromD<D> DemoteTo(D d, VFromD<Rebind<double, D>> from) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     // Prevent ubsan errors when converting double to narrower integer/int32_t
     ret.raw[i] = detail::CastValueForF2IConv<TFromD<D>>(from.raw[i]);
@@ -1948,6 +2017,7 @@ HWY_API VFromD<DTo> DemoteTo(DTo /* tag */, Vec128<TFrom, N> from) {
   static_assert(sizeof(TTo) < sizeof(TFrom), "Not demoting");
 
   VFromD<DTo> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // Int to int: choose closest value in ToT to `from` (avoids UB)
     from.raw[i] =
@@ -1980,6 +2050,7 @@ HWY_API VFromD<DTo> DemoteTo(DTo /* tag */, Vec128<TFrom, N> from) {
   const auto max = static_cast<MakeUnsigned<TTo>>(LimitsMax<TTo>());
 
   VFromD<DTo> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // Int to int: choose closest value in ToT to `from` (avoids UB)
     ret.raw[i] = static_cast<TTo>(HWY_MIN(from.raw[i], max));
@@ -1994,6 +2065,7 @@ HWY_API VFromD<DTo> DemoteTo(DTo /* tag */, Vec128<TFrom, N> from) {
   static_assert(sizeof(TTo) < sizeof(TFrom), "Not demoting");
 
   VFromD<DTo> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // int64_t/uint64_t to float: okay to cast to float as an int64_t/uint64_t
     // value is always within the range of a float
@@ -2021,9 +2093,11 @@ HWY_API VFromD<DN> ReorderDemote2To(DN dn, V a, V b) {
   const TN min = LimitsMin<TN>();
   const TN max = LimitsMax<TN>();
   VFromD<DN> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[i] = static_cast<TN>(HWY_MIN(HWY_MAX(min, a.raw[i]), max));
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[NW + i] = static_cast<TN>(HWY_MIN(HWY_MAX(min, b.raw[i]), max));
   }
@@ -2040,9 +2114,11 @@ HWY_API VFromD<DN> ReorderDemote2To(DN dn, V a, V b) {
   using TN_U = MakeUnsigned<TN>;
   const TN_U max = static_cast<TN_U>(LimitsMax<TN>());
   VFromD<DN> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[i] = static_cast<TN>(HWY_MIN(a.raw[i], max));
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[NW + i] = static_cast<TN>(HWY_MIN(b.raw[i], max));
   }
@@ -2064,9 +2140,11 @@ HWY_API VFromD<DN> OrderedDemote2To(DN dn, V a, V b) {
   const size_t NW = Lanes(dn) / 2;
   using TN = TFromD<DN>;
   VFromD<DN> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[i] = ConvertScalarTo<TN>(a.raw[i]);
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[NW + i] = ConvertScalarTo<TN>(b.raw[i]);
   }
@@ -2091,6 +2169,7 @@ HWY_INLINE uint16_t U16FromF16(const hwy::float16_t* HWY_RESTRICT from) {
 template <class D, HWY_IF_F32_D(D), size_t N>
 HWY_API VFromD<D> PromoteTo(D /* tag */, Vec128<bfloat16_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = F32FromBF16(v.raw[i]);
   }
@@ -2106,6 +2185,7 @@ HWY_API VFromD<D> PromoteTo(D /* tag */, Vec128<bfloat16_t, N> v) {
 template <class D, HWY_IF_BF16_D(D), size_t N>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec128<float, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = BF16FromF32(v.raw[i]);
   }
@@ -2121,6 +2201,7 @@ HWY_API VFromD<D> DemoteTo(D /* tag */, Vec128<float, N> v) {
 template <class D32, HWY_IF_UI32_D(D32)>
 HWY_API VFromD<D32> DemoteInRangeTo(D32 d32, VFromD<Rebind<double, D32>> v) {
   VFromD<D32> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d32); ++i) {
     ret.raw[i] = detail::CastValueForInRangeF2IConv<TFromD<D32>>(v.raw[i]);
   }
@@ -2138,6 +2219,7 @@ HWY_API VFromD<DTo> ConvertToImpl(hwy::FloatTag /*tag*/, DTo /*tag*/,
   VFromD<DTo> ret;
   constexpr size_t N = HWY_MAX_LANES_D(DTo);
 
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // float## -> int##: return closest representable value
     ret.raw[i] = CastValueForF2IConv<ToT>(from.raw[i]);
@@ -2152,6 +2234,7 @@ HWY_API VFromD<DTo> ConvertToImpl(hwy::NonFloatTag /*tag*/, DTo /* tag */,
   static_assert(sizeof(ToT) == sizeof(TFrom), "Should have same size");
   VFromD<DTo> ret;
   constexpr size_t N = HWY_MAX_LANES_D(DTo);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     // int## -> float##: no check needed
     ret.raw[i] = static_cast<ToT>(from.raw[i]);
@@ -2176,6 +2259,7 @@ template <class DI, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DI),
           HWY_IF_T_SIZE_ONE_OF_D(DI, (1 << 4) | (1 << 8))>
 HWY_API VFromD<DI> ConvertInRangeTo(DI di, VFromD<RebindToFloat<DI>> v) {
   VFromD<DI> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(di); i++) {
     ret.raw[i] = detail::CastValueForInRangeF2IConv<TFromD<DI>>(v.raw[i]);
   }
@@ -2192,6 +2276,7 @@ HWY_API Vec128<uint8_t, N> U8FromU32(Vec128<uint32_t, N> v) {
 template <class D, HWY_IF_U8_D(D), size_t N>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = static_cast<uint8_t>(v.raw[i] & 0xFF);
   }
@@ -2201,6 +2286,7 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t, N> v) {
 template <class D, HWY_IF_U16_D(D), size_t N>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = static_cast<uint16_t>(v.raw[i] & 0xFFFF);
   }
@@ -2210,6 +2296,7 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t, N> v) {
 template <class D, HWY_IF_U32_D(D), size_t N>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = static_cast<uint32_t>(v.raw[i] & 0xFFFFFFFFu);
   }
@@ -2219,6 +2306,7 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t, N> v) {
 template <class D, HWY_IF_U8_D(D), size_t N>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint32_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = static_cast<uint8_t>(v.raw[i] & 0xFF);
   }
@@ -2228,6 +2316,7 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint32_t, N> v) {
 template <class D, HWY_IF_U16_D(D), size_t N>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint32_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = static_cast<uint16_t>(v.raw[i] & 0xFFFF);
   }
@@ -2237,6 +2326,7 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint32_t, N> v) {
 template <class D, HWY_IF_U8_D(D), size_t N>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint16_t, N> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = static_cast<uint8_t>(v.raw[i] & 0xFF);
   }
@@ -2260,9 +2350,11 @@ HWY_API VFromD<DN> OrderedTruncate2To(DN dn, V a, V b) {
   VFromD<DN> ret;
   constexpr TW max_val{LimitsMax<TN>()};
 
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[i] = static_cast<TN>(a.raw[i] & max_val);
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < NW; ++i) {
     ret.raw[NW + i] = static_cast<TN>(b.raw[i] & max_val);
   }
@@ -2289,6 +2381,7 @@ HWY_API T ExtractLane(Vec128<T, N> v, size_t i) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> DupEven(Vec128<T, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i += 2) {
     v.raw[i + 1] = v.raw[i];
   }
@@ -2297,6 +2390,7 @@ HWY_API Vec128<T, N> DupEven(Vec128<T, N> v) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> DupOdd(Vec128<T, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i += 2) {
     v.raw[i] = v.raw[i + 1];
   }
@@ -2305,6 +2399,7 @@ HWY_API Vec128<T, N> DupOdd(Vec128<T, N> v) {
 
 template <typename T, size_t N>
 HWY_API Vec128<T, N> OddEven(Vec128<T, N> odd, Vec128<T, N> even) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i += 2) {
     odd.raw[i] = even.raw[i];
   }
@@ -2314,6 +2409,7 @@ HWY_API Vec128<T, N> OddEven(Vec128<T, N> odd, Vec128<T, N> even) {
 template <class D>
 HWY_API VFromD<D> InterleaveEven(D /*d*/, VFromD<D> a, VFromD<D> b) {
   constexpr size_t N = HWY_MAX_LANES_D(D);
+  HWY_NOUNROLL
   for (size_t i = 1; i < N; i += 2) {
     a.raw[i] = b.raw[i - 1];
   }
@@ -2323,6 +2419,7 @@ HWY_API VFromD<D> InterleaveEven(D /*d*/, VFromD<D> a, VFromD<D> b) {
 template <class D>
 HWY_API VFromD<D> InterleaveOdd(D /*d*/, VFromD<D> a, VFromD<D> b) {
   constexpr size_t N = HWY_MAX_LANES_D(D);
+  HWY_NOUNROLL
   for (size_t i = 1; i < N; i += 2) {
     b.raw[i - 1] = a.raw[i];
   }
@@ -2387,6 +2484,7 @@ HWY_API Indices128<TFromD<D>, HWY_MAX_LANES_D(D)> SetTableIndices(
 template <typename T, size_t N>
 HWY_API Vec128<T, N> TableLookupLanes(Vec128<T, N> v, Indices128<T, N> idx) {
   Vec128<T, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     ret.raw[i] = v.raw[idx.raw[i]];
   }
@@ -2399,6 +2497,7 @@ HWY_API Vec128<T, N> TwoTablesLookupLanes(Vec128<T, N> a, Vec128<T, N> b,
   using TI = MakeSigned<T>;
   Vec128<T, N> ret;
   constexpr TI kVecLaneIdxMask = static_cast<TI>(N - 1);
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     const auto src_idx = idx.raw[i];
     const auto masked_src_lane_idx = src_idx & kVecLaneIdxMask;
@@ -2419,6 +2518,7 @@ HWY_API VFromD<D> ReverseBlocks(D /* tag */, VFromD<D> v) {
 template <class D>
 HWY_API VFromD<D> Reverse(D d, VFromD<D> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     ret.raw[i] = v.raw[MaxLanes(d) - 1 - i];
   }
@@ -2435,6 +2535,7 @@ HWY_API VFromD<D> Reverse(D d, VFromD<D> v) {
 template <class D>
 HWY_API VFromD<D> Reverse2(D d, VFromD<D> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); i += 2) {
     ret.raw[i + 0] = v.raw[i + 1];
     ret.raw[i + 1] = v.raw[i + 0];
@@ -2445,6 +2546,7 @@ HWY_API VFromD<D> Reverse2(D d, VFromD<D> v) {
 template <class D>
 HWY_API VFromD<D> Reverse4(D d, VFromD<D> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); i += 4) {
     ret.raw[i + 0] = v.raw[i + 3];
     ret.raw[i + 1] = v.raw[i + 2];
@@ -2457,6 +2559,7 @@ HWY_API VFromD<D> Reverse4(D d, VFromD<D> v) {
 template <class D>
 HWY_API VFromD<D> Reverse8(D d, VFromD<D> v) {
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); i += 8) {
     ret.raw[i + 0] = v.raw[i + 7];
     ret.raw[i + 1] = v.raw[i + 6];
@@ -2553,6 +2656,7 @@ HWY_API Vec128<T> Shuffle0123(Vec128<T> v) {
 // ------------------------------ Broadcast
 template <int kLane, typename T, size_t N>
 HWY_API Vec128<T, N> Broadcast(Vec128<T, N> v) {
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     v.raw[i] = v.raw[kLane];
   }
@@ -2571,6 +2675,7 @@ HWY_API Vec128<TI, NI> TableLookupBytes(Vec128<T, N> v,
   Vec128<TI, NI> ret;
   uint8_t* HWY_RESTRICT ret_bytes =
       reinterpret_cast<uint8_t * HWY_RESTRICT>(ret.raw);
+  HWY_NOUNROLL
   for (size_t i = 0; i < NI * sizeof(TI); ++i) {
     const size_t idx = idx_bytes[i];
     // Avoid out of bounds reads.
@@ -2591,6 +2696,7 @@ HWY_API Vec128<TI, NI> TableLookupBytesOr0(Vec128<T, N> v,
 template <typename T, size_t N>
 HWY_API Vec128<T, N> InterleaveLower(Vec128<T, N> a, Vec128<T, N> b) {
   Vec128<T, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N / 2; ++i) {
     ret.raw[2 * i + 0] = a.raw[i];
     ret.raw[2 * i + 1] = b.raw[i];
@@ -2608,6 +2714,7 @@ template <class D>
 HWY_API VFromD<D> InterleaveUpper(D d, VFromD<D> a, VFromD<D> b) {
   const Half<decltype(d)> dh;
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(dh); ++i) {
     ret.raw[2 * i + 0] = a.raw[MaxLanes(dh) + i];
     ret.raw[2 * i + 1] = b.raw[MaxLanes(dh) + i];
@@ -2638,6 +2745,7 @@ HWY_API VFromD<DW> ZipUpper(DW dw, V a, V b) {
 template <class D>
 HWY_API bool AllFalse(D d, MFromD<D> mask) {
   typename MFromD<D>::Raw or_sum = 0;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     or_sum |= mask.bits[i];
   }
@@ -2648,6 +2756,7 @@ template <class D>
 HWY_API bool AllTrue(D d, MFromD<D> mask) {
   constexpr uint64_t kAll = LimitsMax<typename MFromD<D>::Raw>();
   uint64_t and_sum = kAll;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     and_sum &= mask.bits[i];
   }
@@ -2658,6 +2767,7 @@ HWY_API bool AllTrue(D d, MFromD<D> mask) {
 template <class D>
 HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
   MFromD<D> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     const size_t bit = size_t{1} << (i & 7);
     const size_t idx_byte = i >> 3;
@@ -2669,6 +2779,7 @@ HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
 template <class D>
 HWY_API MFromD<D> Dup128MaskFromMaskBits(D d, unsigned mask_bits) {
   MFromD<D> m;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     m.bits[i] = MFromD<D>::FromBool(((mask_bits >> i) & 1u) != 0);
   }
@@ -2680,6 +2791,7 @@ template <class D>
 HWY_API size_t StoreMaskBits(D d, MFromD<D> mask, uint8_t* bits) {
   bits[0] = 0;
   if (MaxLanes(d) > 8) bits[1] = 0;  // MaxLanes(d) <= 16, so max two bytes
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     const size_t bit = size_t{1} << (i & 7);
     const size_t idx_byte = i >> 3;
@@ -2693,6 +2805,7 @@ HWY_API size_t StoreMaskBits(D d, MFromD<D> mask, uint8_t* bits) {
 template <class D>
 HWY_API size_t CountTrue(D d, MFromD<D> mask) {
   size_t count = 0;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     count += mask.bits[i] != 0;
   }
@@ -2756,11 +2869,13 @@ template <typename T, size_t N>
 HWY_API Vec128<T, N> Compress(Vec128<T, N> v, Mask128<T, N> mask) {
   size_t count = 0;
   Vec128<T, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (mask.bits[i]) {
       ret.raw[count++] = v.raw[i];
     }
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (!mask.bits[i]) {
       ret.raw[count++] = v.raw[i];
@@ -2789,6 +2904,7 @@ template <typename T, size_t N>
 HWY_API Vec128<T, N> Expand(Vec128<T, N> v, const Mask128<T, N> mask) {
   size_t in_pos = 0;
   Vec128<T, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (mask.bits[i]) {
       ret.raw[i] = v.raw[in_pos++];
@@ -2806,6 +2922,7 @@ HWY_API VFromD<D> LoadExpand(MFromD<D> mask, D d,
                              const TFromD<D>* HWY_RESTRICT unaligned) {
   size_t in_pos = 0;
   VFromD<D> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < Lanes(d); ++i) {
     if (mask.bits[i]) {
       ret.raw[i] = unaligned[in_pos++];
@@ -2821,11 +2938,13 @@ template <typename T, size_t N>
 HWY_API Vec128<T, N> CompressNot(Vec128<T, N> v, Mask128<T, N> mask) {
   size_t count = 0;
   Vec128<T, N> ret;
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (!mask.bits[i]) {
       ret.raw[count++] = v.raw[i];
     }
   }
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; ++i) {
     if (mask.bits[i]) {
       ret.raw[count++] = v.raw[i];
@@ -2859,6 +2978,7 @@ template <class D>
 HWY_API size_t CompressStore(VFromD<D> v, MFromD<D> mask, D d,
                              TFromD<D>* HWY_RESTRICT unaligned) {
   size_t count = 0;
+  HWY_NOUNROLL
   for (size_t i = 0; i < MaxLanes(d); ++i) {
     if (mask.bits[i]) {
       unaligned[count++] = v.raw[i];
@@ -2895,6 +3015,7 @@ HWY_API Mask128<T, N> SetAtOrAfterFirst(Mask128<T, N> mask) {
 
   Mask128<T, N> result;
   TU result_lane_mask{0};
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i++) {
     result_lane_mask = static_cast<TU>(result_lane_mask | mask.bits[i]);
     result.bits[i] = result_lane_mask;
@@ -2914,6 +3035,7 @@ HWY_API Mask128<T, N> SetOnlyFirst(Mask128<T, N> mask) {
 
   Mask128<T, N> result;
   TU result_lane_mask = static_cast<TU>(~TU{0});
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i++) {
     const auto curr_lane_mask_bits = mask.bits[i];
     result.bits[i] = static_cast<TU>(curr_lane_mask_bits & result_lane_mask);
@@ -2931,6 +3053,7 @@ HWY_API Mask128<T, N> SetAtOrBeforeFirst(Mask128<T, N> mask) {
 
   Mask128<T, N> result;
   TU result_lane_mask = static_cast<TU>(~TU{0});
+  HWY_NOUNROLL
   for (size_t i = 0; i < N; i++) {
     result.bits[i] = result_lane_mask;
     result_lane_mask =
