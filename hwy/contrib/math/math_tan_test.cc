@@ -83,6 +83,9 @@ struct TestTanNearHalfPiMultiples {
 
 HWY_NOINLINE void TestAllTanNearHalfPiMultiples() {
   if (HWY_MATH_TEST_EXCESS_PRECISION) return;
+  // The 32-bit Windows CRT std::tan matches a reduction with x87's 66-bit pi,
+  // which is not precise enough for a reference this close to the poles.
+  if (HWY_OS_WIN && HWY_ARCH_X86_32) return;
   ForFloat3264Types(ForPartialVectors<TestTanNearHalfPiMultiples>());
 }
 
