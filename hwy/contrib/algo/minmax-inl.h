@@ -169,7 +169,7 @@ size_t IndexOfMin(D d, const T* HWY_RESTRICT in, size_t count) {
           const Mask<D> any_lt = Or(Or(Lt(v0, acc0), Lt(v1, acc0)),
                                     Or(Lt(v2, acc0), Lt(v3, acc0)));
           if (HWY_UNLIKELY(!AllFalse(d, any_lt))) {
-            const auto update = [&](Vec<D> v, TU blk) {
+            const auto update = [&](Vec<D> v, TU blk) HWY_ATTR {
               const Mask<D> lt = Lt(v, acc0);
               acc0 = IfThenElse(lt, v, acc0);
               blocks0 = IfThenElse(RebindMask(du, lt), Set(du, blk), blocks0);
@@ -194,7 +194,7 @@ size_t IndexOfMin(D d, const T* HWY_RESTRICT in, size_t count) {
                            Set(du, static_cast<TU>(inv_block - 2)));
             const VFromD<decltype(du)> b0123 =
                 IfThenElse(RebindMask(du, Lt(m23, m01)), b23, b01);
-            acc0 = Min(acc0, m0123);
+            acc0 = IfThenElse(any_lt, m0123, acc0);
             blocks0 = IfThenElse(RebindMask(du, any_lt), b0123, blocks0);
           }
         }
@@ -290,7 +290,7 @@ size_t IndexOfMax(D d, const T* HWY_RESTRICT in, size_t count) {
           const Mask<D> any_gt = Or(Or(Gt(v0, acc0), Gt(v1, acc0)),
                                     Or(Gt(v2, acc0), Gt(v3, acc0)));
           if (HWY_UNLIKELY(!AllFalse(d, any_gt))) {
-            const auto update = [&](Vec<D> v, TU blk) {
+            const auto update = [&](Vec<D> v, TU blk) HWY_ATTR {
               const Mask<D> gt = Gt(v, acc0);
               acc0 = IfThenElse(gt, v, acc0);
               blocks0 = IfThenElse(RebindMask(du, gt), Set(du, blk), blocks0);
@@ -315,7 +315,7 @@ size_t IndexOfMax(D d, const T* HWY_RESTRICT in, size_t count) {
                            Set(du, static_cast<TU>(inv_block - 2)));
             const VFromD<decltype(du)> b0123 =
                 IfThenElse(RebindMask(du, Gt(m23, m01)), b23, b01);
-            acc0 = Max(acc0, m0123);
+            acc0 = IfThenElse(any_gt, m0123, acc0);
             blocks0 = IfThenElse(RebindMask(du, any_gt), b0123, blocks0);
           }
         }
@@ -484,7 +484,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
           const Mask<D> any_gt = Or(Or(Gt(v0, max0), Gt(v1, max0)),
                                     Or(Gt(v2, max0), Gt(v3, max0)));
           if (HWY_UNLIKELY(!AllFalse(d, any_lt))) {
-            const auto update_min = [&](Vec<D> v, TU blk) {
+            const auto update_min = [&](Vec<D> v, TU blk) HWY_ATTR {
               const Mask<D> lt = Lt(v, min0);
               min0 = IfThenElse(lt, v, min0);
               min_blocks0 =
@@ -496,7 +496,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
             update_min(v3, static_cast<TU>(inv_block - 3));
           }
           if (HWY_UNLIKELY(!AllFalse(d, any_gt))) {
-            const auto update_max = [&](Vec<D> v, TU blk) {
+            const auto update_max = [&](Vec<D> v, TU blk) HWY_ATTR {
               const Mask<D> gt = Gt(v, max0);
               max0 = IfThenElse(gt, v, max0);
               max_blocks0 =
@@ -521,7 +521,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
                                       Set(du, static_cast<TU>(inv_block - 2)));
             const VU b0123 =
                 IfThenElse(RebindMask(du, Lt(min23, min01)), b23, b01);
-            min0 = Min(min0, min0123);
+            min0 = IfThenElse(any_lt, min0123, min0);
             min_blocks0 =
                 IfThenElse(RebindMask(du, any_lt), b0123, min_blocks0);
           }
@@ -538,7 +538,7 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
                                       Set(du, static_cast<TU>(inv_block - 2)));
             const VU b0123 =
                 IfThenElse(RebindMask(du, Gt(max23, max01)), b23, b01);
-            max0 = Max(max0, max0123);
+            max0 = IfThenElse(any_gt, max0123, max0);
             max_blocks0 =
                 IfThenElse(RebindMask(du, any_gt), b0123, max_blocks0);
           }
@@ -559,11 +559,10 @@ std::pair<size_t, size_t> IndexOfMinMax(D d, const T* HWY_RESTRICT in,
 
     if (i < seg_len) {
       const size_t n = seg_len - i;
-      const Mask<D> first_n = FirstN(d, n);
-      const Vec<D> v = LoadN(d, seg_in + i, n);
+      const Vec<D> v = LoadNOr(min_identity_vec, d, seg_in + i, n);
       const VU block = Set(du, inv_block);
-      const Mask<D> lt = MaskedLt(first_n, v, min0);
-      const Mask<D> gt = MaskedGt(first_n, v, max0);
+      const Mask<D> lt = Lt(v, min0);
+      const Mask<D> gt = MaskedGt(FirstN(d, n), v, max0);
       min0 = IfThenElse(lt, v, min0);
       max0 = IfThenElse(gt, v, max0);
       min_blocks0 = IfThenElse(RebindMask(du, lt), block, min_blocks0);
