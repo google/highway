@@ -5,15 +5,16 @@ on:
   push:
     branches:
       - master
-permissions:
-  contents: write
-  pages: write
+permissions: {}
 
 jobs:
 
   build_docs_job:
     runs-on: ubuntu-latest
     container: debian:bookworm-slim
+    permissions:
+      contents: write
+      pages: write
 
     steps:
 
