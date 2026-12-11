@@ -2034,7 +2034,7 @@ HWY_INLINE void CbrtDivMod3Scalar(DI di, VI exp_shifted, VI& div, VI& mod) {
  * Highway SIMD version of std::cbrt(x).
  *
  * Valid Lane Types: float32, float64
- *        Max Error: ULP = 6
+ *        Max Error: float32 ULP = 1, float64 ULP = 6
  *      Valid Range: float32[-FLT_MAX, +FLT_MAX], float64[-DBL_MAX, +DBL_MAX]
  * @return cube root of 'x'
  */
@@ -2042,117 +2042,194 @@ template <bool kHandleSubnormals = true, class D, class V,
           HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
 HWY_INLINE V Cbrt(const D d, V x) {
   using T = TFromD<D>;
-
-  const V sign = And(SignBit(d), x);
-  const V abs_x = Xor(x, sign);
-  x = abs_x;
-
   constexpr bool kIsF32 = (sizeof(T) == 4);
 
-  MFromD<D> is_denormal;
-  if constexpr (kHandleSubnormals) {
-    const V kMinNormal = Set(d, SmallestNormal<T>());
-    // Exponent to scale subnormals that is divisible by 3, 2^24 or 2^54
-    const V kScale = Set(d, kIsF32 ? static_cast<T>(16777216.0f)
-                                   : static_cast<T>(18014398509481984.0));
-    is_denormal = Lt(x, kMinNormal);
-    x = MaskedMulOr(x, is_denormal, x, kScale);
+  if constexpr (kIsF32) {
+    const V sign = And(SignBit(d), x);
+    const V abs_x = Xor(x, sign);
+    V work = abs_x;
+
+    const RebindToSigned<D> di;
+    using VI = decltype(Zero(di));
+
+    MFromD<D> is_denormal;
+    if constexpr (kHandleSubnormals) {
+      const V kMinNormal = Set(d, SmallestNormal<T>());
+      // Scale subnormals by 2^24 (exponent divisible by 3), unscale by 2^-8.
+      const V kScale = Set(d, static_cast<T>(16777216.0f));
+      is_denormal = Lt(work, kMinNormal);
+      work = MaskedMulOr(work, is_denormal, work, kScale);
+    } else {
+      (void)is_denormal;
+    }
+
+    const VI ux_abs = BitCast(di, work);
+    // u = exp_biased + 2 in [2, 257]; q = u / 3, r = u % 3 via MulHigh(0x5556).
+    const VI exp_b = ShiftRight<23>(ux_abs);
+    const VI u = Add(exp_b, Set(di, 2));
+
+    VI q;
+    VI r;
+    if constexpr ((HWY_MAX_LANES_D(D) > 1 && !HWY_HAVE_SCALABLE) ||
+                  (HWY_HAVE_SCALABLE && detail::IsFull(d))) {
+      impl::CbrtDivMod3(di, u, q, r);
+    } else if constexpr (HWY_MAX_LANES_D(D) > 1) {
+      if (Lanes(d) > 1) {
+        impl::CbrtDivMod3(di, u, q, r);
+      } else {
+        impl::CbrtDivMod3Scalar(di, u, q, r);
+      }
+    } else {
+      impl::CbrtDivMod3Scalar(di, u, q, r);
+    }
+
+    // Lookup 2^(r/3) and 1 / (3 * 2^(2r/3)) for r in {0, 1, 2}.
+    V scale_r;
+    V inv3s2;
+    if constexpr (CanLookup8(d)) {
+      HWY_ALIGN static constexpr float kCbrt2[4] = {
+          1.0f, 1.2599210498948732f, 1.5874010519681994f, 0.0f};
+      HWY_ALIGN static constexpr float kInv3s2[4] = {
+          0.333333343f, 0.209986836f, 0.132283422f, 0.0f};
+      const auto idx = IndicesFromVec(d, r);
+      scale_r = TableLookupLanes(LoadDup128(d, kCbrt2), idx);
+      inv3s2 = TableLookupLanes(LoadDup128(d, kInv3s2), idx);
+    } else {
+      const auto is_r1 = RebindMask(d, Eq(r, Set(di, 1)));
+      const auto is_r2 = RebindMask(d, Eq(r, Set(di, 2)));
+      scale_r = IfThenElse(
+          is_r2, Set(d, static_cast<T>(1.5874010519681994f)),
+          IfThenElse(is_r1, Set(d, static_cast<T>(1.2599210498948732f)),
+                     Set(d, static_cast<T>(1.0f))));
+      inv3s2 = IfThenElse(
+          is_r2, Set(d, static_cast<T>(0.132283422f)),
+          IfThenElse(is_r1, Set(d, static_cast<T>(0.209986836f)),
+                     Set(d, static_cast<T>(0.333333343f))));
+    }
+
+    // Mantissa m in [1, 2) and exact M = m * 2^r in [1, 8).
+    const VI m_bits =
+        Or(And(ux_abs, Set(di, 0x007fffff)), Set(di, 0x3f800000));
+    const V m = BitCast(d, m_bits);
+    const V M = BitCast(d, Add(m_bits, ShiftLeft<23>(r)));
+
+    // Degree-4 Estrin polynomial for w0 ~= m^(-1/3) on [1, 2].
+    const V m2 = Mul(m, m);
+    const V p01 = MulAdd(Set(d, static_cast<T>(-1.16239736f)), m,
+                         Set(d, static_cast<T>(1.66627874f)));
+    const V p23 = MulAdd(Set(d, static_cast<T>(-0.216361855f)), m,
+                         Set(d, static_cast<T>(0.684652708f)));
+    const V p24 = MulAdd(Set(d, static_cast<T>(0.027782801f)), m2, p23);
+    const V w0 = MulAdd(p24, m2, p01);
+
+    // Division-free self-correcting NR step: y1 = y0 + g * (M - y0^3).
+    const V w2 = Mul(w0, w0);
+    const V y0 = Mul(Mul(m, w0), Mul(w0, scale_r));
+    const V g = Mul(inv3s2, w2);
+    const V y0_sq = Mul(y0, y0);
+    const V res = NegMulAdd(y0_sq, y0, M);
+    V y = MulAdd(g, res, y0);
+
+    // Scale by 2^(q - 43 + exp_adj) via exponent bit addition.
+    VI exp_q = Sub(q, Set(di, 43));
+    if constexpr (kHandleSubnormals) {
+      exp_q = MaskedSubOr(exp_q, RebindMask(di, is_denormal), exp_q,
+                          Set(di, 8));
+    }
+    y = BitCast(d, Add(BitCast(di, y), ShiftLeft<23>(exp_q)));
+
+    y = IfThenElse(Or(Eq(abs_x, Zero(d)), Not(IsFinite(abs_x))), abs_x, y);
+    return Or(y, sign);
   } else {
-    (void)is_denormal;
-  }
+    const V sign = And(SignBit(d), x);
+    const V abs_x = Xor(x, sign);
+    x = abs_x;
 
-  V y;
-  const RebindToSigned<D> di;
-  using TI = TFromD<decltype(di)>;
-  using VI = decltype(Zero(di));
+    MFromD<D> is_denormal;
+    if constexpr (kHandleSubnormals) {
+      const V kMinNormal = Set(d, SmallestNormal<T>());
+      // Exponent to scale subnormals that is divisible by 3, 2^54.
+      const V kScale = Set(d, static_cast<T>(18014398509481984.0));
+      is_denormal = Lt(x, kMinNormal);
+      x = MaskedMulOr(x, is_denormal, x, kScale);
+    } else {
+      (void)is_denormal;
+    }
 
-  const VI x_int = BitCast(di, x);
+    V y;
+    const RebindToSigned<D> di;
+    using TI = TFromD<decltype(di)>;
+    using VI = decltype(Zero(di));
 
-  // Extract exponent and shift (3*128 or 3*512) to keep non-negative for
-  // Barrett reduction
-  const VI exp_shifted =
-      Add(ShiftRight<kIsF32 ? 23 : 52>(x_int),
-          Set(di, kIsF32 ? static_cast<TI>(257) : static_cast<TI>(513)));
+    const VI x_int = BitCast(di, x);
 
-  VI exp_shifted_div_3;
-  VI exp_mod_3;
-  if constexpr ((HWY_MAX_LANES_D(D) > 1 && !HWY_HAVE_SCALABLE) ||
-                (HWY_HAVE_SCALABLE && detail::IsFull(d))) {
-    impl::CbrtDivMod3(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
-  } else if constexpr (HWY_MAX_LANES_D(D) > 1) {
-    if (Lanes(d) > 1) {
+    // Extract exponent and shift (3*512) to keep non-negative for Barrett
+    // reduction.
+    const VI exp_shifted =
+        Add(ShiftRight<52>(x_int), Set(di, static_cast<TI>(513)));
+
+    VI exp_shifted_div_3;
+    VI exp_mod_3;
+    if constexpr ((HWY_MAX_LANES_D(D) > 1 && !HWY_HAVE_SCALABLE) ||
+                  (HWY_HAVE_SCALABLE && detail::IsFull(d))) {
       impl::CbrtDivMod3(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
+    } else if constexpr (HWY_MAX_LANES_D(D) > 1) {
+      if (Lanes(d) > 1) {
+        impl::CbrtDivMod3(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
+      } else {
+        impl::CbrtDivMod3Scalar(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
+      }
     } else {
       impl::CbrtDivMod3Scalar(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
     }
-  } else {
-    impl::CbrtDivMod3Scalar(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
-  }
 
-  // Undo constant shift to ensure non negative
-  const VI neg_exp_div_3 =
-      Sub(Set(di, kIsF32 ? static_cast<TI>(128) : static_cast<TI>(512)),
-          exp_shifted_div_3);
-  // Combine exp mod 3 index with the top mantissa bits
-  const VI top_mant =
-      And(ShiftRight<kIsF32 ? 22 : 50>(x_int),
-          Set(di, kIsF32 ? static_cast<TI>(1) : static_cast<TI>(3)));
-  const VI idx = Add(ShiftLeft<kIsF32 ? 1 : 2>(exp_mod_3), top_mant);
+    // Undo constant shift to ensure non-negative.
+    const VI neg_exp_div_3 =
+        Sub(Set(di, static_cast<TI>(512)), exp_shifted_div_3);
+    // Combine exp mod 3 index with the top mantissa bits.
+    const VI top_mant = And(ShiftRight<50>(x_int), Set(di, static_cast<TI>(3)));
+    const VI idx = Add(ShiftLeft<2>(exp_mod_3), top_mant);
 
-  V r;
-  if constexpr (kIsF32) {
-    // (1/cbrt(lo) + 1/cbrt(hi))/2 over 6 bins of [1,8)
-    HWY_ALIGN static constexpr float initial_guess[8] = {
-        0.92807984f, 0.81504166f, 0.73603648f, 0.65004617f,
-        0.58375800f, 0.51406258f, 0.0f,        0.0f};
-    if constexpr ((HWY_MAX_LANES_D(D) >= 4 && !HWY_HAVE_SCALABLE) ||
-                  (HWY_HAVE_SCALABLE && sizeof(T) == 4 && detail::IsFull(d))) {
-      r = Lookup8(d, initial_guess, idx);
-    } else {
-      r = GatherIndex(d, initial_guess, idx);
-    }
-  } else {
     // (1/cbrt(lo) + 1/cbrt(hi))/2 over 12 bins of [1,8)
     HWY_ALIGN static constexpr double initial_guess[12] = {
         9.6415888336127797e-01, 9.0094911572942737e-01, 8.5170349905127118e-01,
         8.1176352967517162e-01, 7.6525341285608861e-01, 7.1508378703935604e-01,
         6.7599751517949214e-01, 6.4429714047789299e-01, 6.0738203629500487e-01,
         5.6756237789583885e-01, 5.3653958336190732e-01, 5.1137897928735510e-01};
-    r = GatherIndex(d, initial_guess, idx);
+    V r = GatherIndex(d, initial_guess, idx);
+
+    // Apply 2^(-exp/3) to scale lookup result to 1/cbrt(x).
+    r = MulByPow2(r, neg_exp_div_3);
+
+    const V kOneThird = Set(d, static_cast<T>(1.0 / 3.0));
+    const V kFourThirds = Set(d, static_cast<T>(4.0 / 3.0));
+    const V x_div_3 = Mul(kOneThird, x);
+    constexpr size_t kIters = 3;
+    // Newton iteration for 1/cbrt(x): r = r * (4/3 - (x/3) * r^3).
+    for (size_t i = 0; i < kIters; ++i) {
+      const V r2 = Mul(r, r);
+      const V x_div_3_r = Mul(x_div_3, r);
+      r = Mul(r, NegMulAdd(x_div_3_r, r2, kFourThirds));
+    }
+
+    // Fused finalizer: y = r*r*x * (5/3 - (2/3) * r*r*r*x).
+    const V kFiveThirds = Set(d, static_cast<T>(5.0 / 3.0));
+    const V kTwoThirds = Set(d, static_cast<T>(2.0 / 3.0));
+    const V y0 = Mul(Mul(r, r), x);
+    const V h = Mul(y0, r);
+    y = Mul(y0, NegMulAdd(kTwoThirds, h, kFiveThirds));
+
+    if constexpr (kHandleSubnormals) {
+      // 1 / cbrt(kScale), 1 / 2^18.
+      const auto kUnscale = Set(d, static_cast<T>(1.0 / 262144.0));
+      y = MaskedMulOr(y, is_denormal, y, kUnscale);
+    }
+
+    y = IfThenElse(Or(Eq(abs_x, Zero(d)), Not(IsFinite(abs_x))), abs_x, y);
+
+    y = Or(y, sign);
+    return y;
   }
-
-  // Apply 2^(-exp/3) to scale lookup result to 1/cbrt(x).
-  r = MulByPow2(r, neg_exp_div_3);
-
-  const V kOneThird = Set(d, static_cast<T>(1.0 / 3.0));
-  const V kFourThirds = Set(d, static_cast<T>(4.0 / 3.0));
-  const V x_div_3 = Mul(kOneThird, x);
-  constexpr size_t kIters = kIsF32 ? 2 : 3;
-  // Newton iteration for 1/cbrt(x): r = r * (4/3 - (x/3) * r^3).
-  for (size_t i = 0; i < kIters; ++i) {
-    const V r2 = Mul(r, r);
-    const V x_div_3_r = Mul(x_div_3, r);
-    r = Mul(r, NegMulAdd(x_div_3_r, r2, kFourThirds));
-  }
-
-  // Fused finalizer: y = r*r*x * (5/3 - (2/3) * r*r*r*x).
-  const V kFiveThirds = Set(d, static_cast<T>(5.0 / 3.0));
-  const V kTwoThirds = Set(d, static_cast<T>(2.0 / 3.0));
-  const V y0 = Mul(Mul(r, r), x);
-  const V h = Mul(y0, r);
-  y = Mul(y0, NegMulAdd(kTwoThirds, h, kFiveThirds));
-
-  if constexpr (kHandleSubnormals) {
-    // 1 / cbrt(kScale), 1 / 2^8 or 1 / 2^18
-    const auto kUnscale = Set(d, kIsF32 ? static_cast<T>(1.0 / 256.0)
-                                        : static_cast<T>(1.0 / 262144.0));
-    y = MaskedMulOr(y, is_denormal, y, kUnscale);
-  }
-
-  y = IfThenElse(Or(Eq(abs_x, Zero(d)), Not(IsFinite(abs_x))), abs_x, y);
-
-  y = Or(y, sign);
-  return y;
 }
 
 template <class D, class V>

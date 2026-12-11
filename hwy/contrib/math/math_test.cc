@@ -43,6 +43,11 @@ namespace HWY_NAMESPACE {
 namespace {
 
 template <typename T>
+T CbrtRefDouble(T x) {
+  return static_cast<T>(std::cbrt(static_cast<double>(x)));
+}
+
+template <typename T>
 T TgammaRefDouble(T x) {
   return static_cast<T>(std::tgamma(static_cast<double>(x)));
 }
@@ -72,9 +77,11 @@ DEFINE_MATH_TEST(Log1p,
 DEFINE_MATH_TEST(Log2,
   std::log2,  CallLog2,  +FLT_MIN,   +FLT_MAX,    2,
   std::log2,  CallLog2,  +DBL_MIN,   +DBL_MAX,    2)
+// Use double-precision reference for f32 Cbrt: MSVC UCRT cbrtf can differ by
+// 1 ULP from correctly rounded, which adds to Highway's 1 ULP and reports 2.
 DEFINE_MATH_TEST(Cbrt,
-  std::cbrt, CallCbrt, -FLT_MAX, +FLT_MAX, 6,
-  std::cbrt, CallCbrt, -DBL_MAX, +DBL_MAX, 6)
+  CbrtRefDouble, CallCbrt, -FLT_MAX, +FLT_MAX, 1,
+  std::cbrt,     CallCbrt, -DBL_MAX, +DBL_MAX, 6)
 // Use double-precision reference for f32 Tgamma: glibc 2.27 tgammaf has up to
 // 5-6 ULP error, which adds to Highway's error and exceeds the 6 ULP limit.
 DEFINE_MATH_TEST(Tgamma,
