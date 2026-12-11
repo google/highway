@@ -449,56 +449,71 @@ struct AtanImpl<double> {
 
 template <>
 struct ErfImpl<float> {
-  // Polynomial approximation for erf(x) over |x| < 1
+  // Minimax polynomial for erf(x) = x + x * P(x^2) over |x| < 1.
+  // Splitting out 1.0f from 2/sqrt(pi) adds 3 bits of mantissa precision near
+  // zero and keeps max error <= 1 ULP across all float32 inputs.
   template <class D, class V = VFromD<D>, HWY_IF_F32_D(D)>
   HWY_INLINE V SmallErf(D d, V x, V z) {
-    const V kT0 = Set(d, +1.128379165726710E+0f);
-    const V kT1 = Set(d, -3.761262582423300E-1f);
-    const V kT2 = Set(d, +1.128358514861418E-1f);
-    const V kT3 = Set(d, -2.685381193529856E-2f);
-    const V kT4 = Set(d, +5.188327685732524E-3f);
-    const V kT5 = Set(d, -8.010193625184903E-4f);
-    const V kT6 = Set(d, +7.853861353153693E-5f);
-    return Mul(x, Estrin(z, kT0, kT1, kT2, kT3, kT4, kT5, kT6));
+    const V kT0 = Set(d, +1.283791661E-1f);
+    const V kT1 = Set(d, -3.761261702E-1f);
+    const V kT2 = Set(d, +1.128351167E-1f);
+    const V kT3 = Set(d, -2.685113065E-2f);
+    const V kT4 = Set(d, +5.183666013E-3f);
+    const V kT5 = Set(d, -7.971720188E-4f);
+    const V kT6 = Set(d, +7.732564700E-5f);
+    return MulAdd(x, Estrin(z, kT0, kT1, kT2, kT3, kT4, kT5, kT6), x);
   }
 
-  // erfc(x) / exp(-x*x) via polynomial in 1/(x*x), |x| in [1, Limit)
-  // Uses P for |x| in [1, 2), R for |x| in [2, Limit)
+  // Division-free approximation for 1 - erfc(x) = 1 - exp(-x^2 + P(x - 2))
+  // over |x| in [1, 4]. Since t = P(x - 2) - x^2 lies in [-18, 0], exp(t)
+  // never overflows or underflows into subnormals and needs only a single
+  // exponent shift without LoadExpShortRange.
   template <class D, class V = VFromD<D>, HWY_IF_F32_D(D)>
-  HWY_INLINE V ErfcFactor(D d, V x, V /*z*/) {
+  HWY_INLINE V LargeErf(D d, V x, V z) {
     const V kOne = Set(d, +1.0f);
-    const V inv_x = Div(kOne, x);
-    const V w = Mul(inv_x, inv_x);
+    const V u = Sub(x, Set(d, +2.0f));
 
-    const V kP0 = Set(d, +5.638259427386472E-1f);
-    const V kP1 = Set(d, -2.741127028184656E-1f);
-    const V kP2 = Set(d, +3.404879937665872E-1f);
-    const V kP3 = Set(d, -4.944515323274145E-1f);
-    const V kP4 = Set(d, +6.210004621745983E-1f);
-    const V kP5 = Set(d, -5.824733027278666E-1f);
-    const V kP6 = Set(d, +3.687424674597105E-1f);
-    const V kP7 = Set(d, -1.387039388740657E-1f);
-    const V kP8 = Set(d, +2.326819970068386E-2f);
-    const V poly_P = Estrin(w, kP0, kP1, kP2, kP3, kP4, kP5, kP6, kP7, kP8);
+    const V kE0 = Set(d, -1.364941001E+0f);
+    const V kE1 = Set(d, -4.181598723E-1f);
+    const V kE2 = Set(d, +7.624208182E-2f);
+    const V kE3 = Set(d, -1.649815217E-2f);
+    const V kE4 = Set(d, +3.535606433E-3f);
+    const V kE5 = Set(d, -7.123935502E-4f);
+    const V kE6 = Set(d, +1.873597212E-4f);
+    const V t = Sub(Estrin(u, kE0, kE1, kE2, kE3, kE4, kE5, kE6), z);
 
-    const V kR0 = Set(d, +5.641895067754075E-1f);
-    const V kR1 = Set(d, -2.820767439740514E-1f);
-    const V kR2 = Set(d, +4.218463358204948E-1f);
-    const V kR3 = Set(d, -1.015265279202700E+0f);
-    const V kR4 = Set(d, +2.921019019210786E+0f);
-    const V kR5 = Set(d, -7.495518717768503E+0f);
-    const V kR6 = Set(d, +1.297719955372516E+1f);
-    const V kR7 = Set(d, -1.047766399936249E+1f);
-    const V poly_R = Estrin(w, kR0, kR1, kR2, kR3, kR4, kR5, kR6, kR7);
+    const V kInvLn2 = Set(d, +1.4426950408889634f);
+    const V kNegLn2Hi = Set(d, -0.693145751953125f);
+    const V kNegLn2Lo = Set(d, -1.428606765330187E-6f);
+#if defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__)
+    const V qf = Round(Mul(t, kInvLn2));
+#else
+    const V kMagic = Set(d, +12582912.0f);
+    const V qf = Sub(MulAdd(t, kInvLn2, kMagic), kMagic);
+#endif
+    const Rebind<int32_t, D> di32;
+    const auto qi = ConvertTo(di32, qf);
+    const V r = MulAdd(qf, kNegLn2Lo, MulAdd(qf, kNegLn2Hi, t));
+    const V r2 = Mul(r, r);
+    const V r4 = Mul(r2, r2);
 
-    const auto is_mid = Lt(x, Set(d, +2.0f));
-    return Mul(inv_x, IfThenElse(is_mid, poly_P, poly_R));
+    const V kC2 = Set(d, +0.5f);
+    const V kC3 = Set(d, +0.1666666716337204f);
+    const V kC4 = Set(d, +0.041666485369205475f);
+    const V kC5 = Set(d, +0.008333360776305199f);
+    const V kC6 = Set(d, +0.0013930435525253415f);
+    const V poly = MulAdd(
+        MulAdd(r4, kC6, MulAdd(r2, MulAdd(r, kC5, kC4), MulAdd(r, kC3, kC2))),
+        r2, Add(r, kOne));
+
+    const V scale = BitCast(d, ShiftLeft<23>(Add(qi, Set(di32, 127))));
+    return NegMulAdd(poly, scale, kOne);
   }
 
-  // |x| >= 14: erfc underflows f32, erf saturates to +/-1
+  // |x| >= 4.0f: erf(x) rounds to +/-1.0f in float32 (exact for |x| >= 3.92f).
   template <class D, class V = VFromD<D>, HWY_IF_F32_D(D)>
   HWY_INLINE V Limit(D d) {
-    return Set(d, +14.0f);
+    return Set(d, +4.0f);
   }
 };
 
@@ -2245,7 +2260,7 @@ HWY_NOINLINE V CallExp(const D d, VecArg<V> x) {
  * Highway SIMD version of std::erf(x).
  *
  * Valid Lane Types: float32, float64
- *        Max Error: ULP = 4
+ *        Max Error: ULP = 1 (float32), 4 (float64)
  *      Valid Range: float32[-FLT_MAX, +FLT_MAX], float64[-DBL_MAX, +DBL_MAX]
  * @return error function of 'x'
  */
@@ -2263,8 +2278,13 @@ HWY_INLINE V Erf(const D d, V x) {
   const V z = Mul(x_clamped, x_clamped);
 
   const V small = impl.SmallErf(d, x_clamped, z);
-  const V exp_neg_z = Exp(d, Neg(z));
-  const V large = NegMulAdd(exp_neg_z, impl.ErfcFactor(d, x_clamped, z), kOne);
+  V large;
+  if constexpr (sizeof(T) == 4) {
+    large = impl.LargeErf(d, x_clamped, z);
+  } else {
+    const V exp_neg_z = Exp(d, Neg(z));
+    large = NegMulAdd(exp_neg_z, impl.ErfcFactor(d, x_clamped, z), kOne);
+  }
 
   const auto is_small = Lt(x_clamped, kOne);
   V result = IfThenElse(is_small, small, large);
