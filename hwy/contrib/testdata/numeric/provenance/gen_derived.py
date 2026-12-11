@@ -14,7 +14,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Derives 8-bit audio and base64 files from other files in `numeric/`.
+"""Derives 8-bit audio, base64 and hex files from other files in `numeric/`.
 
 Python 3 standard library only and deterministic. Run it after the other
 generators, because it reads their outputs. The outputs have the licenses of
@@ -96,11 +96,38 @@ def b64(numeric_dir):
   }
 
 
+def hex_dumps(numeric_dir):
+  """Line-wrapped hexadecimal dumps of binary files.
+
+  sqlite_noaa_2023.hex: lowercase hex of the first 256 KiB of
+  sqlite_noaa_2023.db, 60 hex digits per line ending in LF (xxd -p layout).
+  usab_army_song_s24.hex: uppercase hex of the first 256 KiB of
+  usab_army_song_96k_stereo.s24, 64 hex digits per line ending in LF.
+  """
+
+  def wrap(data, cols, upper):
+    hx = data.hex().upper() if upper else data.hex()
+    return (
+        "\n".join(hx[i : i + cols] for i in range(0, len(hx), cols)) + "\n"
+    ).encode("ascii")
+
+  return {
+      "sqlite_noaa_2023.hex": wrap(
+          read(numeric_dir, "sqlite_noaa_2023.db")[: 256 * 1024], 60, False
+      ),
+      "usab_army_song_s24.hex": wrap(
+          read(numeric_dir, "usab_army_song_96k_stereo.s24")[: 256 * 1024],
+          64,
+          True,
+      ),
+  }
+
+
 def main():
   here = os.path.dirname(os.path.abspath(__file__))
   numeric_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(here)
   files = {}
-  for fn in (audio8, b64):
+  for fn in (audio8, b64, hex_dumps):
     files.update(fn(numeric_dir))
   for name in sorted(files):
     with open(os.path.join(numeric_dir, name), "wb") as f:

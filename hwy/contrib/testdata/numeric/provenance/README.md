@@ -3,10 +3,10 @@
 The parent directory (`numeric/`) holds binary and structured inputs for
 benchmarking compressors beyond English ASCII: integers, floats, records,
 images, audio, model weights (BF16 and INT4), executables (x86-64, arm64,
-WebAssembly), DNA, base64, multilingual UTF-8, JSON, CSV, SQLite and string
-table. They complement the baseline files in `testdata/`. Raw numeric files have
-no headers and little-endian multi-byte values. Most files are 128-910 KiB, so
-that many data types fit into about 18.4 MB.
+WebAssembly), DNA, base64, hex dumps, multilingual UTF-8, JSON, CSV, SQLite and
+string table. They complement the baseline files in `testdata/`. Raw numeric
+files have no headers and little-endian multi-byte values. Most files are
+128-910 KiB, so that many data types fit into about 20.5 MB.
 
 This `provenance/` subdirectory holds the generator scripts, this README
 (sources, licenses and derivation of each file) and `SHA256SUMS` (of the data
@@ -48,8 +48,8 @@ files.
     the Gemma 4 E2B-it checkpoint (see below). It parses only the safetensors
     header and reads only the selected byte ranges; on the 10 GB checkpoint it
     takes about 1.3 s and 19 MB peak memory.
-*   `python3 gen_derived.py` (run last) derives the 8-bit audio and base64 files
-    from other files in `numeric/`.
+*   `python3 gen_derived.py` (run last) derives the 8-bit audio, base64 and hex
+    dump files from other files in `numeric/`.
 
 ## Synthetic data (`gen_synthetic.py`)
 
@@ -230,23 +230,46 @@ domain text).
     excerpt also contains the few bytes of compiler/C library startup code
     (`.fini`) that every dynamically linked program contains.
 
-### `ecoli_k12_fasta_9600lines.txt` (777672 bytes) and `ecoli_k12_2bit.bin` (192000 bytes)
+### `ecoli_k12_fasta_9600lines.txt` (777672 bytes), `ecoli_k12_2bit.bin` (192000 bytes), `ecoli_k12_cds_512k.fna` (523876 bytes) and `ecoli_k12_strains_rep.fna` (480221 bytes)
 
-*   Type: `ecoli_k12_fasta_9600lines.txt` is FASTA text: the header line and the
-    first 9600 sequence lines (80 bases of ACGT per line, LF-terminated) as
-    distributed. `ecoli_k12_2bit.bin` holds the same 768000 bases packed 4 per
-    byte, first base in the most significant bits, A=0 C=1 G=2 T=3.
-*   Source: Escherichia coli K-12 MG1655 complete genome, NCBI RefSeq
-    NC_000913.3 (assembly GCF_000005845.2):
-    https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/005/845/GCF_000005845.2_ASM584v2/GCF_000005845.2_ASM584v2_genomic.fna.gz
-    (SHA-256 a96d3cfa58c88d477013c768f90a11d2386d42a70d566abfb6d9013dcbd24255).
+*   Type:
+    *   `ecoli_k12_fasta_9600lines.txt`: single-record FASTA text: the MG1655
+        header line and the first 9600 sequence lines (80 bases of ACGT per
+        line, LF-terminated) as distributed.
+    *   `ecoli_k12_2bit.bin`: the same 768000 bases packed 4 per byte, first
+        base in the most significant bits, A=0 C=1 G=2 T=3.
+    *   `ecoli_k12_cds_512k.fna`: multi-record FASTA of the first 451 complete
+        MG1655 coding sequence (CDS) records fitting within 512 KiB (80 bases
+        per line as distributed; 80.4% ACGT, 18.5% header metadata).
+    *   `ecoli_k12_strains_rep.fna`: repetitive 3-strain multi-record
+        single-line FASTA concatenating homologous 160000-base slices (lines
+        6251..8250, genomic coordinates 500000..659999) of E. coli K-12
+        substrains MG1655, W3110 and DH10B (real SNPs and non-mod-4 indels).
+*   Source: Escherichia coli K-12 complete genomes and CDS annotations, NCBI
+    RefSeq:
+    *   MG1655 genome (NC_000913.3, assembly GCF_000005845.2):
+        https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/005/845/GCF_000005845.2_ASM584v2/GCF_000005845.2_ASM584v2_genomic.fna.gz
+        (SHA-256
+        a96d3cfa58c88d477013c768f90a11d2386d42a70d566abfb6d9013dcbd24255).
+    *   MG1655 CDS (NC_000913.3, assembly GCF_000005845.2):
+        https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/005/845/GCF_000005845.2_ASM584v2/GCF_000005845.2_ASM584v2_cds_from_genomic.fna.gz
+        (SHA-256
+        8b7b48b7b905313082141db4b77807b7aafebca7a5c40bbd42832baacd1cfd9b).
+    *   W3110 genome (NC_007779.1, assembly GCF_000010245.2):
+        https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/010/245/GCF_000010245.2_ASM1024v1/GCF_000010245.2_ASM1024v1_genomic.fna.gz
+        (SHA-256
+        3406446fee02bd947de0c3d834814c4450c3522ea796bbf3c1655b961969b14e).
+    *   DH10B genome (NC_010473.1, assembly GCF_000019425.1):
+        https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/019/425/GCF_000019425.1_ASM1942v1/GCF_000019425.1_ASM1942v1_genomic.fna.gz
+        (SHA-256
+        f7fd19d29863434153e1a39516bf1f9ed46ce81bdfb796208b52b5ea6d27c3e7).
 *   Derivation: decompressed and sliced/packed as described.
 *   License: the NCBI policies page
     https://www.ncbi.nlm.nih.gov/home/about/policies/ states: "NCBI itself
     places no restrictions on the use or distribution of the data contained
-    therein." The RefSeq record carries no restriction notice. (Note: this is a
+    therein." The RefSeq records carry no restriction notice. (Note: this is a
     no-restrictions statement rather than an explicit public-domain dedication;
-    the sequence itself is factual data.)
+    the sequences themselves are factual data.)
 
 ### `trout_327x327.rgba` (427716 bytes)
 
@@ -398,6 +421,8 @@ licenses.
 | `usab_army_song_96k_stereo.u8` | 192000 | unsigned 8-bit PCM, 2 channels interleaved, 96 kHz | `usab_army_song_96k_stereo.s24` (public domain) | top 8 bits of each signed 24-bit sample, plus 128 |
 | `gemma4_e2b_it_attn_o_l29.b64mime` | 177064 | base64 text, 76-character lines ending in LF | `gemma4_e2b_it_attn_o_l29.bf16` (Apache-2.0) | `base64.encodebytes` |
 | `synth_records24.b64` | 524288 | base64 text, no line breaks | `synth_records24.bin` (Highway) | `base64.b64encode` |
+| `sqlite_noaa_2023.hex` | 533027 | lowercase hex text, 60 digits per line ending in LF (`xxd -p` layout) | `sqlite_noaa_2023.db` first 256 KiB (public domain) | `.hex()` wrapped at 60 |
+| `usab_army_song_s24.hex` | 532480 | uppercase hex text, 64 digits per line ending in LF | `usab_army_song_96k_stereo.s24` first 256 KiB (public domain) | `.hex().upper()` wrapped at 64 |
 
 <!-- mdformat on -->
 
@@ -428,4 +453,4 @@ licenses.
 
 <!-- mdformat on -->
 
-Total: 51 data files, 18416758 bytes.
+Total: 55 data files, 20486362 bytes.

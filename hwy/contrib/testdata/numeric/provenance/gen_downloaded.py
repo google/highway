@@ -104,6 +104,31 @@ DOWNLOADS = {
         "a96d3cfa58c88d477013c768f90a11d2386d42a70d566abfb6d9013dcbd24255",
         None,
     ),
+    "GCF_000005845.2_ASM584v2_cds_from_genomic.fna.gz": (
+        (
+            "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/005/845/"
+            "GCF_000005845.2_ASM584v2/"
+            "GCF_000005845.2_ASM584v2_cds_from_genomic.fna.gz"
+        ),
+        "8b7b48b7b905313082141db4b77807b7aafebca7a5c40bbd42832baacd1cfd9b",
+        None,
+    ),
+    "GCF_000010245.2_ASM1024v1_genomic.fna.gz": (
+        (
+            "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/010/245/"
+            "GCF_000010245.2_ASM1024v1/GCF_000010245.2_ASM1024v1_genomic.fna.gz"
+        ),
+        "3406446fee02bd947de0c3d834814c4450c3522ea796bbf3c1655b961969b14e",
+        None,
+    ),
+    "GCF_000019425.1_ASM1942v1_genomic.fna.gz": (
+        (
+            "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/019/425/"
+            "GCF_000019425.1_ASM1942v1/GCF_000019425.1_ASM1942v1_genomic.fna.gz"
+        ),
+        "f7fd19d29863434153e1a39516bf1f9ed46ce81bdfb796208b52b5ea6d27c3e7",
+        None,
+    ),
     "2023-11-05_oasst2_ready.messages.jsonl.gz": (
         (
             "https://huggingface.co/datasets/OpenAssistant/oasst2/resolve/"
@@ -453,21 +478,26 @@ def sqldiff(download_dir):
 
 
 def ecoli(download_dir):
-  """E. coli K-12 MG1655 genome (NC_000913.3) excerpts.
+  """E. coli K-12 RefSeq FASTA excerpts (MG1655, W3110, DH10B).
 
-  ecoli_k12_fasta_9600lines.txt: the FASTA header line and the first 9600
-  sequence lines (80 bases each, newline-terminated) as distributed.
+  ecoli_k12_fasta_9600lines.txt: the MG1655 FASTA header line and the first
+  9600 sequence lines (80 bases each, newline-terminated) as distributed.
   ecoli_k12_2bit.bin: the same 768000 bases packed 4 per byte, first base in
   the most significant bits, A=0 C=1 G=2 T=3.
+  ecoli_k12_cds_512k.fna: multi-record FASTA of the first 451 complete MG1655
+  coding sequences fitting within 512 KiB, 80-base wrapped as distributed.
+  ecoli_k12_strains_rep.fna: repetitive 3-strain multi-record single-line FASTA
+  concatenating homologous 160000-base slices (lines 6251..8250, bases
+  500000..659999) of MG1655, W3110 and DH10B.
   """
   with open(
       fetch(download_dir, "GCF_000005845.2_ASM584v2_genomic.fna.gz"), "rb"
   ) as f:
-    lines = gzip.decompress(f.read()).split(b"\n")
-  assert lines[0].startswith(b">NC_000913.3 ")
-  seq_lines = lines[1:9601]
+    mg_lines = gzip.decompress(f.read()).split(b"\n")
+  assert mg_lines[0].startswith(b">NC_000913.3 ")
+  seq_lines = mg_lines[1:9601]
   assert all(len(l) == 80 for l in seq_lines)
-  text = b"\n".join(lines[:9601]) + b"\n"
+  text = b"\n".join(mg_lines[:9601]) + b"\n"
   bases = b"".join(seq_lines)
   code = {ord("A"): 0, ord("C"): 1, ord("G"): 2, ord("T"): 3}
   packed = bytearray()
@@ -476,9 +506,42 @@ def ecoli(download_dir):
     for c in bases[i : i + 4]:
       v = (v << 2) | code[c]
     packed.append(v)
+
+  with open(
+      fetch(download_dir, "GCF_000005845.2_ASM584v2_cds_from_genomic.fna.gz"),
+      "rb",
+  ) as f:
+    cds_raw = gzip.decompress(f.read())
+  parts = cds_raw.split(b"\n>")
+  recs = (
+      [parts[0] + b"\n"]
+      + [b">" + p + b"\n" for p in parts[1:-1]]
+      + [b">" + parts[-1]]
+  )
+  cds_buf = bytearray()
+  for r in recs:
+    if len(cds_buf) + len(r) > 512 * 1024 and cds_buf:
+      break
+    cds_buf += r
+
+  rep_buf = bytearray()
+  for name, prefix in (
+      ("GCF_000005845.2_ASM584v2_genomic.fna.gz", b">NC_000913.3 "),
+      ("GCF_000010245.2_ASM1024v1_genomic.fna.gz", b">NC_007779.1 "),
+      ("GCF_000019425.1_ASM1942v1_genomic.fna.gz", b">NC_010473.1 "),
+  ):
+    with open(fetch(download_dir, name), "rb") as f:
+      lines = gzip.decompress(f.read()).split(b"\n")
+    assert lines[0].startswith(prefix)
+    sl = lines[6251:8251]
+    assert len(sl) == 2000 and all(len(l) == 80 for l in sl)
+    rep_buf += lines[0] + b"\n" + b"".join(sl) + b"\n"
+
   return {
       "ecoli_k12_fasta_9600lines.txt": text,
       "ecoli_k12_2bit.bin": bytes(packed),
+      "ecoli_k12_cds_512k.fna": bytes(cds_buf),
+      "ecoli_k12_strains_rep.fna": bytes(rep_buf),
   }
 
 
