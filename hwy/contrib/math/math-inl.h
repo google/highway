@@ -2697,22 +2697,68 @@ HWY_NOINLINE V CallCosh(const D d, VecArg<V> x) {
  * Highway SIMD version of std::tanh(x).
  *
  * Valid Lane Types: float32, float64
- *        Max Error: ULP = 4
+ *        Max Error: ULP = 2 (float32), 4 (float64)
  *      Valid Range: float32[-FLT_MAX, +FLT_MAX], float64[-DBL_MAX, +DBL_MAX]
  * @return hyperbolic tangent of 'x'
  */
 template <class D, class V, HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
 HWY_INLINE V Tanh(const D d, V x) {
   using T = TFromD<D>;
-  const V kLimit = Set(d, static_cast<T>(18.714973875));
-  const V kOne = Set(d, static_cast<T>(+1.0));
-  const V kTwo = Set(d, static_cast<T>(+2.0));
+  if constexpr (sizeof(T) == 4) {
+    // For |x| >= 9.5f, tanh(x) rounds to +/-1.0f in float32. Clamping keeps
+    // 2*|x| in [0, 19.0], so q = round(2*|x|/ln2) <= 27 fits in a single
+    // exponent shift and expm1(2|x|) = y*2^q + (2^q - 1) is exact at q = 0.
+    const V kOne = Set(d, static_cast<T>(+1.0f));
+    const V kTwo = Set(d, static_cast<T>(+2.0f));
+    const V kLimit = Set(d, static_cast<T>(+9.5f));
 
-  const V sign = And(SignBit(d), x);  // Extract the sign bit
-  const V abs_x = Xor(x, sign);
-  const V y = Expm1(d, Mul(abs_x, kTwo));
-  const V z = IfThenElse(Gt(abs_x, kLimit), kOne, Div(y, Add(y, kTwo)));
-  return Xor(z, sign);  // Reapply the sign bit
+    const V sign = And(SignBit(d), x);
+    const V abs_x = Xor(x, sign);
+    const V xc = Min(abs_x, kLimit);
+    const V t = Add(xc, xc);
+
+    const V kInvLn2 = Set(d, static_cast<T>(+1.4426950408889634f));
+    const V kNegLn2Hi = Set(d, static_cast<T>(-0.693145751953125f));
+    const V kNegLn2Lo = Set(d, static_cast<T>(-1.428606765330187E-6f));
+#if defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__)
+    const V qf = Round(Mul(t, kInvLn2));
+#else
+    const V kMagic = Set(d, static_cast<T>(+12582912.0f));
+    const V qf = Sub(MulAdd(t, kInvLn2, kMagic), kMagic);
+#endif
+    const V r = MulAdd(qf, kNegLn2Lo, MulAdd(qf, kNegLn2Hi, t));
+    const V r2 = Mul(r, r);
+    const V r4 = Mul(r2, r2);
+
+    const V kC2 = Set(d, static_cast<T>(+0.5f));
+    const V kC3 = Set(d, static_cast<T>(+0.1666666716337204f));
+    const V kC4 = Set(d, static_cast<T>(+0.041666485369205475f));
+    const V kC5 = Set(d, static_cast<T>(+0.008333360776305199f));
+    const V kC6 = Set(d, static_cast<T>(+0.0013930435525253415f));
+    const V kC7 = Set(d, static_cast<T>(+0.00019852761761285365f));
+    const V y = MulAdd(
+        MulAdd(r4, MulAdd(r, kC7, kC6),
+               MulAdd(r2, MulAdd(r, kC5, kC4), MulAdd(r, kC3, kC2))),
+        r2, r);
+
+    const Rebind<int32_t, D> di32;
+    const auto qi = ConvertTo(di32, qf);
+    const V pow2q = BitCast(d, ShiftLeft<23>(Add(qi, Set(di32, 127))));
+    const V em1 = MulAdd(y, pow2q, Sub(pow2q, kOne));
+    V z = Div(em1, Add(em1, kTwo));
+    z = IfThenElse(IsNaN(abs_x), abs_x, z);
+    return Or(z, sign);
+  } else {
+    const V kLimit = Set(d, static_cast<T>(18.714973875));
+    const V kOne = Set(d, static_cast<T>(+1.0));
+    const V kTwo = Set(d, static_cast<T>(+2.0));
+
+    const V sign = And(SignBit(d), x);  // Extract the sign bit
+    const V abs_x = Xor(x, sign);
+    const V y = Expm1(d, Mul(abs_x, kTwo));
+    const V z = IfThenElse(Gt(abs_x, kLimit), kOne, Div(y, Add(y, kTwo)));
+    return Xor(z, sign);  // Reapply the sign bit
+  }
 }
 
 template <class D, class V>
