@@ -20,11 +20,11 @@ CPU（涵盖服务器、移动端与桌面设备）中蕴藏着巨大的未释�
 
 Highway 遵循以下核心设计准则，使 SIMD/向量化编程变得切实可行与高效：
 
-**符合直觉预期 (Does what you expect)**：Highway 作为一个经过严谨设计的 C++ 库，其函数接口能够高效精准地一对一映射至底层 CPU 机器指令，无需依赖编译器进行繁复的代码变换。与自动向量化（autovectorization）相比，Highway 生成的代码具备更高的可预测性，且在代码重构或编译器版本迭代时表现得更加稳健。
+**符合直觉预期 (Does what you expect)**：Highway 作为一个经过精心设计函数接口的 C++ 库，其函数能够良好地映射至底层 CPU 指令，无需依赖大规模的编译器变换。与自动向量化（autovectorization）相比，Highway 生成的代码具备更高的可预测性，且在代码重构或编译器版本迭代时表现得更加稳健。
 
 **跨主流平台通用 (Works on widely-used platforms)**：Highway 支持多达 7 种主流 CPU 架构；同一套应用层业务代码能够无缝适配多种指令集，包括变长/可伸缩向量指令集（向量长度在编译期未知，如 ARM SVE / RISC-V RVV）。Highway 仅要求 C++17（仅依赖语言特性，无需完整依赖现代标准库），并全面支持四大主流编译器家族。如需在其他架构平台上使用 Highway，欢迎提交 Issue 反馈。
 
-**部署方式高度灵活 (Flexible to deploy)**：基于 Highway 构建的应用程序可在异构云环境或异构客户端设备上无缝运行，并在运行时动态选取当前 CPU 支持的最佳指令集（动态分发）。此外，开发者亦可选择针对单一目标指令集进行静态编译分发，完全免除任何运行时代销。在两种模式下，业务代码完全一致，仅需将 `HWY_STATIC_DISPATCH` 替换为 `HWY_DYNAMIC_DISPATCH` 并追加单行代码即可。详情可参阅 @kfjahnke 编写的[分发机制指南](https://github.com/kfjahnke/zimt/blob/main/examples/multi_isa_example/multi_simd_isa.md)。
+**部署方式高度灵活 (Flexible to deploy)**：基于 Highway 构建的应用程序可在异构云环境或异构客户端设备上无缝运行，并在运行时动态选取当前 CPU 支持的最佳指令集（动态分发）。此外，开发者亦可选择针对单一目标指令集进行静态编译分发，完全免除任何运行时开销。在两种模式下，业务代码完全一致，仅需将 `HWY_STATIC_DISPATCH` 替换为 `HWY_DYNAMIC_DISPATCH` 并追加单行代码即可。详情可参阅 @kfjahnke 编写的[分发机制指南](https://github.com/kfjahnke/zimt/blob/main/examples/multi_isa_example/multi_simd_isa.md)。
 
 **通用适配多元应用场景 (Suitable for a variety of domains)**：Highway 提供了极为丰富的向量算子集，已广泛应用于图像处理（浮点密集）、数据压缩、视频分析、线性代数、密码学、高性能排序以及随机数生成等领域。当全新业务场景需要扩充新算子时，在技术合理（例如在特定架构上不产生性能断崖）的前提下非常欢迎扩展新指令；如有需求可在 Issue 中共同讨论。
 
