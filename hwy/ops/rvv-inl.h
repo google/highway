@@ -45,6 +45,26 @@ namespace HWY_NAMESPACE {
 #define HWY_RVV_HAVE_F16C 0
 #endif
 
+// Support for Zvfbfmin extension (F32 -> BF16 narrowing converts).
+#ifndef HWY_RVV_HAVE_ZVFBFMIN  // allow override
+#if defined(__riscv_zvfbfmin) && \
+    (HWY_COMPILER_CLANG >= 1900 || HWY_COMPILER_GCC_ACTUAL >= 1500)
+#define HWY_RVV_HAVE_ZVFBFMIN 1
+#else
+#define HWY_RVV_HAVE_ZVFBFMIN 0
+#endif
+#endif  // HWY_RVV_HAVE_ZVFBFMIN
+
+// Support for Zvbb extension (vector basic bit-manipulation, e.g. vwsll).
+#ifndef HWY_RVV_HAVE_ZVBB  // allow override
+#if defined(__riscv_zvbb) && \
+    (HWY_COMPILER_CLANG >= 1800 || HWY_COMPILER_GCC_ACTUAL >= 1400)
+#define HWY_RVV_HAVE_ZVBB 1
+#else
+#define HWY_RVV_HAVE_ZVBB 0
+#endif
+#endif  // HWY_RVV_HAVE_ZVBB
+
 template <class V>
 struct DFromV_t {};  // specialized in macros
 template <class V>
@@ -2695,6 +2715,36 @@ HWY_API VFromD<D> MaskedGatherIndex(MFromD<D> m, D d, const TFromD<D>* base,
 
 // ================================================== CONVERT
 
+#if HWY_RVV_HAVE_ZVFBFMIN
+namespace detail {
+// Use ambient dynamic frm (default IEEE-754 RNE), matching Highway's fncvt
+// for F32->F16 and F64->F32. Passing explicit _rm(__RISCV_FRM_RNE) forces a
+// serializing fsrmi/fsrm CSR save-restore pair around every convert.
+#define HWY_RVV_BF16_HW_DEMOTE(BASE, CHAR, SEW, SEWD, SEWH, LMUL, LMULD, \
+                               LMULH, SHIFT, MLEN, NAME, OP)             \
+  HWY_INLINE HWY_RVV_V(uint, 16, LMULH)                                  \
+      NAME(HWY_RVV_V(float, 32, LMUL) v, size_t vl) {                    \
+    return __riscv_vreinterpret_v_bf16##LMULH##_u16##LMULH(              \
+        __riscv_vfncvtbf16_f_f_w_bf16##LMULH(v, vl));                    \
+  }
+HWY_RVV_FOREACH_F32(HWY_RVV_BF16_HW_DEMOTE, ZvfbfminDemote, _, _ALL)
+#undef HWY_RVV_BF16_HW_DEMOTE
+}  // namespace detail
+#endif  // HWY_RVV_HAVE_ZVFBFMIN
+
+#if HWY_RVV_HAVE_ZVBB
+namespace detail {
+#define HWY_RVV_BF16_ZVBB_PROMOTE(BASE, CHAR, SEW, SEWD, SEWH, LMUL, LMULD, \
+                                  LMULH, SHIFT, MLEN, NAME, OP)             \
+  HWY_INLINE HWY_RVV_V(uint, 32, LMUL)                                      \
+      NAME(HWY_RVV_V(uint, 16, LMULH) v, size_t vl) {                       \
+    return __riscv_vwsll_vx_u32##LMUL(v, 16, vl);                           \
+  }
+HWY_RVV_FOREACH_U32(HWY_RVV_BF16_ZVBB_PROMOTE, ZvbbBF16Promote, _, _ALL)
+#undef HWY_RVV_BF16_ZVBB_PROMOTE
+}  // namespace detail
+#endif  // HWY_RVV_HAVE_ZVBB
+
 // ------------------------------ PromoteTo
 
 // SEW is for the input.
@@ -2852,9 +2902,16 @@ HWY_API VFromD<D> PromoteTo(D d, VFromD<Rebind<uint8_t, D>> v) {
 
 template <class D, HWY_IF_F32_D(D)>
 HWY_API VFromD<D> PromoteTo(D d, VFromD<Rebind<hwy::bfloat16_t, D>> v) {
+#if HWY_RVV_HAVE_ZVBB
+  // Single widening integer shift (vwsll.vi 16), bit-exact with F32FromBF16
+  // ((uint32_t)bits << 16) including NaN payload preservation and zero fflags.
+  const Rebind<uint16_t, decltype(d)> du16;
+  return BitCast(d, detail::ZvbbBF16Promote(BitCast(du16, v), Lanes(d)));
+#else
   const RebindToSigned<decltype(d)> di32;
   const Rebind<uint16_t, decltype(d)> du16;
   return BitCast(d, ShiftLeft<16>(PromoteTo(di32, BitCast(du16, v))));
+#endif
 }
 
 // ------------------------------ DemoteTo U
@@ -3579,6 +3636,7 @@ HWY_API vfloat32m4_t DemoteTo(Simd<float, N, 2> d, const vuint64m8_t v) {
   return __riscv_vfncvt_f_xu_w_f32m4(v, Lanes(d));
 }
 
+#if !HWY_RVV_HAVE_ZVFBFMIN
 // Narrows f32 bits to bf16 using round to even.
 // SEW is for the source so we can use _DEMOTE_VIRT.
 #ifdef HWY_RVV_AVOID_VXRM
@@ -3611,6 +3669,7 @@ HWY_RVV_FOREACH_U32(HWY_RVV_DEMOTE_16_NEAREST_EVEN, DemoteTo16NearestEven,
                     nclipu_wx_, _DEMOTE_VIRT)
 }
 #undef HWY_RVV_DEMOTE_16_NEAREST_EVEN
+#endif  // !HWY_RVV_HAVE_ZVFBFMIN
 
 #ifdef HWY_NATIVE_DEMOTE_F32_TO_BF16
 #undef HWY_NATIVE_DEMOTE_F32_TO_BF16
@@ -3620,6 +3679,9 @@ HWY_RVV_FOREACH_U32(HWY_RVV_DEMOTE_16_NEAREST_EVEN, DemoteTo16NearestEven,
 
 template <class DBF16, HWY_IF_BF16_D(DBF16)>
 HWY_API VFromD<DBF16> DemoteTo(DBF16 d, VFromD<Rebind<float, DBF16>> v) {
+#if HWY_RVV_HAVE_ZVFBFMIN
+  return BitCast(d, detail::ZvfbfminDemote(v, Lanes(d)));
+#else
   const DFromV<decltype(v)> df;
   const RebindToUnsigned<decltype(df)> du32;
   const RebindToUnsigned<decltype(d)> du16;
@@ -3633,6 +3695,7 @@ HWY_API VFromD<DBF16> DemoteTo(DBF16 d, VFromD<Rebind<float, DBF16>> v) {
       IfThenElse(Eq(v, v), v, BitCast(df, Set(du32, 0x7F800000)));
   return BitCast(
       d, detail::DemoteTo16NearestEven(du16, BitCast(du32, canonicalized)));
+#endif  // HWY_RVV_HAVE_ZVFBFMIN
 }
 
 #ifdef HWY_NATIVE_DEMOTE_F64_TO_F16
@@ -6956,6 +7019,7 @@ HWY_INLINE V MulOdd(const V a, const V b) {
 
 // ------------------------------ ReorderDemote2To (OddEven, Combine)
 
+#if !HWY_RVV_HAVE_ZVFBFMIN
 template <class D, HWY_IF_BF16_D(D)>
 HWY_API VFromD<D> ReorderDemote2To(D dbf16, VFromD<RepartitionToWide<D>> a,
                                    VFromD<RepartitionToWide<D>> b) {
@@ -6972,6 +7036,7 @@ HWY_API VFromD<D> ReorderDemote2To(D dbf16, VFromD<RepartitionToWide<D>> a,
       detail::Slide1UpImpl(BitCast(du16, a_in_even));
   return BitCast(dbf16, Or(a_in_odd, BitCast(du16, b_in_even)));
 }
+#endif  // !HWY_RVV_HAVE_ZVFBFMIN
 
 // If LMUL is not the max, Combine first to avoid another DemoteTo.
 template <class DN, HWY_IF_NOT_FLOAT_NOR_SPECIAL(TFromD<DN>),
@@ -7043,6 +7108,14 @@ HWY_API VFromD<DN> OrderedDemote2To(DN dn, V a, V b) {
   const auto demoted_b = BitCast(dnh_u, DemoteTo(dnh, b));
   return BitCast(dn, Combine(dn_u, demoted_b, demoted_a));
 }
+
+#if HWY_RVV_HAVE_ZVFBFMIN
+template <class D, HWY_IF_BF16_D(D)>
+HWY_API VFromD<D> ReorderDemote2To(D dbf16, VFromD<RepartitionToWide<D>> a,
+                                   VFromD<RepartitionToWide<D>> b) {
+  return OrderedDemote2To(dbf16, a, b);
+}
+#endif  // HWY_RVV_HAVE_ZVFBFMIN
 
 template <class DN, HWY_IF_NOT_FLOAT_NOR_SPECIAL(TFromD<DN>), class V,
           HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
