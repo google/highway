@@ -68,9 +68,16 @@ DEFINE_MATH_TEST(Sinh,
 DEFINE_MATH_TEST(Cosh,
   std::cosh,  CallCosh,  -80.0f,     +80.0f,      4,
   std::cosh,  CallCosh,  -709.0,     +709.0,      4)
+template <typename T>
+T TanhRefDouble(T x) {
+  return static_cast<T>(std::tanh(static_cast<double>(x)));
+}
+
+// Use double-precision reference for f32 Tanh so platform tanhf implementations
+// with 1-ULP error do not cause false failures against the 2-ULP bound.
 DEFINE_MATH_TEST(Tanh,
-  std::tanh,  CallTanh,  -FLT_MAX,   +FLT_MAX,    4,
-  std::tanh,  CallTanh,  -DBL_MAX,   +DBL_MAX,    4)
+  TanhRefDouble, CallTanh, -FLT_MAX, +FLT_MAX,    2,
+  std::tanh,     CallTanh, -DBL_MAX, +DBL_MAX,    4)
 // clang-format on
 
 struct TestFastTanh {
