@@ -464,36 +464,27 @@ struct ErfImpl<float> {
     return MulAdd(x, Estrin(z, kT0, kT1, kT2, kT3, kT4, kT5, kT6), x);
   }
 
-  // Division-free approximation for 1 - erfc(x) = 1 - exp(-x^2 + P(x - 2))
-  // over |x| in [1, 4]. Since t = P(x - 2) - x^2 lies in [-18, 0], exp(t)
-  // never overflows or underflows into subnormals and needs only a single
-  // exponent shift without LoadExpShortRange.
+  // Division-free parallel approximation for 1 - erfc(x) = 1 - exp(-x^2) *
+  // Q(x - 2) over |x| in [1, 4]. Since -x^2 lies in [-16, -1], exp(-x^2) never
+  // overflows or underflows into subnormals and runs in parallel with Q(x - 2).
   template <class D, class V = VFromD<D>, HWY_IF_F32_D(D)>
   HWY_INLINE V LargeErf(D d, V x, V z) {
     const V kOne = Set(d, +1.0f);
-    const V u = Sub(x, Set(d, +2.0f));
+    const V neg_z = Neg(z);
 
-    const V kE0 = Set(d, -1.364941001E+0f);
-    const V kE1 = Set(d, -4.181598723E-1f);
-    const V kE2 = Set(d, +7.624208182E-2f);
-    const V kE3 = Set(d, -1.649815217E-2f);
-    const V kE4 = Set(d, +3.535606433E-3f);
-    const V kE5 = Set(d, -7.123935502E-4f);
-    const V kE6 = Set(d, +1.873597212E-4f);
-    const V t = Sub(Estrin(u, kE0, kE1, kE2, kE3, kE4, kE5, kE6), z);
-
+    // Compute exp(-x^2) and Q(x - 2) ~= erfcx(x) in parallel to hide latency.
     const V kInvLn2 = Set(d, +1.4426950408889634f);
     const V kNegLn2Hi = Set(d, -0.693145751953125f);
     const V kNegLn2Lo = Set(d, -1.428606765330187E-6f);
 #if defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__)
-    const V qf = Round(Mul(t, kInvLn2));
+    const V qf = Round(Mul(neg_z, kInvLn2));
 #else
     const V kMagic = Set(d, +12582912.0f);
-    const V qf = Sub(MulAdd(t, kInvLn2, kMagic), kMagic);
+    const V qf = Sub(MulAdd(neg_z, kInvLn2, kMagic), kMagic);
 #endif
     const Rebind<int32_t, D> di32;
     const auto qi = ConvertTo(di32, qf);
-    const V r = MulAdd(qf, kNegLn2Lo, MulAdd(qf, kNegLn2Hi, t));
+    const V r = MulAdd(qf, kNegLn2Lo, MulAdd(qf, kNegLn2Hi, neg_z));
     const V r2 = Mul(r, r);
     const V r4 = Mul(r2, r2);
 
@@ -502,12 +493,24 @@ struct ErfImpl<float> {
     const V kC4 = Set(d, +0.041666485369205475f);
     const V kC5 = Set(d, +0.008333360776305199f);
     const V kC6 = Set(d, +0.0013930435525253415f);
-    const V poly = MulAdd(
+    const V exp_poly = MulAdd(
         MulAdd(r4, kC6, MulAdd(r2, MulAdd(r, kC5, kC4), MulAdd(r, kC3, kC2))),
         r2, Add(r, kOne));
 
+    const V u = Sub(x, Set(d, +2.0f));
+    const V kQ0 = Set(d, +2.553956211E-01f);
+    const V kQ1 = Set(d, -1.067976579E-01f);
+    const V kQ2 = Set(d, +4.180078954E-02f);
+    const V kQ3 = Set(d, -1.544629410E-02f);
+    const V kQ4 = Set(d, +5.475427490E-03f);
+    const V kQ5 = Set(d, -1.848097309E-03f);
+    const V kQ6 = Set(d, +5.099300761E-04f);
+    const V kQ7 = Set(d, -2.071475028E-04f);
+    const V kQ8 = Set(d, +1.025880920E-04f);
+    const V poly_q = Estrin(u, kQ0, kQ1, kQ2, kQ3, kQ4, kQ5, kQ6, kQ7, kQ8);
+
     const V scale = BitCast(d, ShiftLeft<23>(Add(qi, Set(di32, 127))));
-    return NegMulAdd(poly, scale, kOne);
+    return NegMulAdd(exp_poly, Mul(poly_q, scale), kOne);
   }
 
   // |x| >= 4.0f: erf(x) rounds to +/-1.0f in float32 (exact for |x| >= 3.92f).
