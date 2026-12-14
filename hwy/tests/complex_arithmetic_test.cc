@@ -27,20 +27,42 @@ namespace hwy {
 namespace HWY_NAMESPACE {
 namespace {
 
+// Lane i holds first + (i % kIotaPeriod). A plain Iota grows with the number
+// of lanes, and with 16-bit floats the products and sums below then exceed
+// 2048, above which float16_t cannot represent every integer. The result then
+// depends on the rounding order (e.g. a fused complex multiply-add versus the
+// scalar reference), so the exact comparison fails on long vectors (SVE 1024+
+// bits). Wrapping keeps every intermediate value exact: at most
+// 16 * 20 + 17 * 19 + 21 = 664.
+constexpr size_t kIotaPeriod = 16;
+
+template <class D>
+Vec<D> WrappedIota(D d, size_t first) {
+  using T = TFromD<D>;
+  const size_t N = Lanes(d);
+  auto lanes = AllocateAligned<T>(N);
+  HWY_ASSERT(lanes);
+  for (size_t i = 0; i < N; ++i) {
+    lanes[i] = ConvertScalarTo<T>(first + (i % kIotaPeriod));
+  }
+  return Load(d, lanes.get());
+}
+
 struct TestComplexConj {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
+    const Vec<D> v1 = WrappedIota(d, 2);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x - iy)
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
       expected[i + 0] = ConvertScalarTo<T>(x);
       expected[i + 1] = ConvertScalarTo<T>(-y);
     }
@@ -60,19 +82,20 @@ struct TestMulComplex {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u + iv)
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
       expected[i + 0] = ConvertScalarTo<T>((x * u) - (y * v));
       expected[i + 1] = ConvertScalarTo<T>((x * v) + (y * u));
     }
@@ -91,22 +114,23 @@ struct TestMulComplexAdd {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
-    const Vec<D> v3 = Iota(d, 6);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
+    const Vec<D> v3 = WrappedIota(d, 6);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u + iv) + a + ib
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
-      auto a = ConvertScalarTo<T>(i + 6);
-      auto b = ConvertScalarTo<T>(i + 6 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
+      auto a = ConvertScalarTo<T>(k + 6);
+      auto b = ConvertScalarTo<T>(k + 6 + 1);
       expected[i + 0] = ConvertScalarTo<T>((x * u) - (y * v) + a);
       expected[i + 1] = ConvertScalarTo<T>((x * v) + (y * u) + b);
     }
@@ -125,9 +149,9 @@ struct TestMaskedMulComplexOr {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
-    const Vec<D> v3 = Iota(d, 6);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
+    const Vec<D> v3 = WrappedIota(d, 6);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
@@ -135,13 +159,14 @@ struct TestMaskedMulComplexOr {
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u + iv)
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
-      auto a = ConvertScalarTo<T>(i + 6);
-      auto b = ConvertScalarTo<T>(i + 6 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
+      auto a = ConvertScalarTo<T>(k + 6);
+      auto b = ConvertScalarTo<T>(k + 6 + 1);
       // Alternate between masking the real and imaginary lanes
       if ((i % 4) == 0) {
         bool_lanes[i + 0] = ConvertScalarTo<T>(1);
@@ -174,19 +199,20 @@ struct TestMulComplexConj {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u - iv)
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
       expected[i + 0] = ConvertScalarTo<T>((x * u) + (y * v));
       expected[i + 1] = ConvertScalarTo<T>((y * u) - (x * v));
     }
@@ -205,22 +231,23 @@ struct TestMulComplexConjAdd {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
-    const Vec<D> v3 = Iota(d, 6);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
+    const Vec<D> v3 = WrappedIota(d, 6);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u - iv) + a + ib
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
-      auto a = ConvertScalarTo<T>(i + 6);
-      auto b = ConvertScalarTo<T>(i + 6 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
+      auto a = ConvertScalarTo<T>(k + 6);
+      auto b = ConvertScalarTo<T>(k + 6 + 1);
       expected[i + 0] = ConvertScalarTo<T>((a + (u * x)) + (v * y));
       expected[i + 1] = ConvertScalarTo<T>((b + (u * y)) - (v * x));
     }
@@ -239,8 +266,8 @@ struct TestMaskedMulComplexConj {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
@@ -248,11 +275,12 @@ struct TestMaskedMulComplexConj {
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u - iv)
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
       // Alternate between masking the real and imaginary lanes
       if ((i % 4) == 0) {
         bool_lanes[i + 0] = ConvertScalarTo<T>(1);
@@ -285,9 +313,9 @@ struct TestMaskedMulComplexConjAdd {
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
 #if HWY_TARGET != HWY_SCALAR
-    const Vec<D> v1 = Iota(d, 2);
-    const Vec<D> v2 = Iota(d, 5);
-    const Vec<D> v3 = Iota(d, 6);
+    const Vec<D> v1 = WrappedIota(d, 2);
+    const Vec<D> v2 = WrappedIota(d, 5);
+    const Vec<D> v3 = WrappedIota(d, 6);
 
     const size_t N = Lanes(d);
     auto expected = AllocateAligned<T>(N);
@@ -295,13 +323,14 @@ struct TestMaskedMulComplexConjAdd {
     HWY_ASSERT(expected);
 
     for (size_t i = 0; i < N; i += 2) {
+      const size_t k = i % kIotaPeriod;
       // expected = (x + iy)(u - iv) + a + ib
-      auto x = ConvertScalarTo<T>(i + 2);
-      auto y = ConvertScalarTo<T>(i + 2 + 1);
-      auto u = ConvertScalarTo<T>(i + 5);
-      auto v = ConvertScalarTo<T>(i + 5 + 1);
-      auto a = ConvertScalarTo<T>(i + 6);
-      auto b = ConvertScalarTo<T>(i + 6 + 1);
+      auto x = ConvertScalarTo<T>(k + 2);
+      auto y = ConvertScalarTo<T>(k + 2 + 1);
+      auto u = ConvertScalarTo<T>(k + 5);
+      auto v = ConvertScalarTo<T>(k + 5 + 1);
+      auto a = ConvertScalarTo<T>(k + 6);
+      auto b = ConvertScalarTo<T>(k + 6 + 1);
       // Alternate between masking the real and imaginary lanes
       if ((i % 4) == 2) {
         bool_lanes[i + 0] = ConvertScalarTo<T>(1);

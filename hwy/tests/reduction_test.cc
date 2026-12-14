@@ -86,13 +86,18 @@ struct TestSumOfLanes {
     }
     HWY_ASSERT_VEC_EQ(d, Set(d, sum), SumOfLanes(d, Load(d, in_lanes.get())));
     HWY_ASSERT_EQ(T(sum), ReduceSum(d, Load(d, in_lanes.get())));
-    // Lane i = i (iota) to include upper lanes
+    // Lane i = i (iota) to include upper lanes. For float16_t, use i % 2
+    // instead: the sum of 0..N-1 passes 2048 once N > 64 (SVE 2048-bit), and
+    // then the result depends on the order of the additions. With i % 2, every
+    // partial sum is an integer <= N / 2, exact for up to 4096 lanes.
+    const size_t period = (IsFloat<T>() && sizeof(T) == 2) ? 2 : N;
     sum = ConvertScalarTo<T>(0);
     for (size_t i = 0; i < N; ++i) {
-      sum = AddWithWraparound(sum, ConvertScalarTo<T>(i));
+      in_lanes[i] = ConvertScalarTo<T>(i % period);
+      sum = AddWithWraparound(sum, in_lanes[i]);
     }
-    HWY_ASSERT_VEC_EQ(d, Set(d, sum), SumOfLanes(d, Iota(d, 0)));
-    HWY_ASSERT_EQ(T(sum), ReduceSum(d, Iota(d, 0)));
+    HWY_ASSERT_VEC_EQ(d, Set(d, sum), SumOfLanes(d, Load(d, in_lanes.get())));
+    HWY_ASSERT_EQ(T(sum), ReduceSum(d, Load(d, in_lanes.get())));
 
     // Run more tests only for signed types with even vector lengths. Some of
     // this code may not otherwise compile, so put it in a templated function.
@@ -391,18 +396,29 @@ struct TestMaskedReduceSum {
 
     using TI = MakeSigned<T>;
     const Rebind<TI, D> di;
-    const Vec<D> v2 = Iota(d, 2);
 
     const size_t N = Lanes(d);
     auto bool_lanes = AllocateAligned<TI>(N);
     HWY_ASSERT(bool_lanes);
+
+    // Lane i = i + 2. For float16_t, use 2 + i % 2 instead: the sum passes
+    // 2048 once there are enough lanes (SVE 2048-bit), and then the result
+    // depends on the order of the additions. With 2 + i % 2, every partial
+    // sum is an integer <= 3 * N, exact for up to 682 lanes.
+    const size_t period = (IsFloat<T>() && sizeof(T) == 2) ? 2 : N;
+    auto v2_lanes = AllocateAligned<T>(N);
+    HWY_ASSERT(v2_lanes);
+    for (size_t i = 0; i < N; ++i) {
+      v2_lanes[i] = ConvertScalarTo<T>(2 + i % period);
+    }
+    const Vec<D> v2 = Load(d, v2_lanes.get());
 
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
       T expected = 0;
       for (size_t i = 0; i < N; ++i) {
         bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
         if (bool_lanes[i]) {
-          expected = ConvertScalarTo<T>(expected + ConvertScalarTo<T>(i + 2));
+          expected = ConvertScalarTo<T>(expected + v2_lanes[i]);
         }
       }
 

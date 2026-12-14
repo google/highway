@@ -46,20 +46,22 @@ struct TestWidenMulPairwiseAdd {
     HWY_ASSERT_VEC_EQ(dw, f0, WidenMulPairwiseAdd(dw, bf0, bf1));
     HWY_ASSERT_VEC_EQ(dw, f0, WidenMulPairwiseAdd(dw, bf1, bf0));
 
-    // delta[p] := p all others zero.
+    // delta[p] := min(p, 256) all others zero. bfloat16_t represents every
+    // integer only up to 256, and RVV (LMUL=8, VLEN >= 1024) has more lanes.
     auto delta_w = AllocateAligned<TW>(NN);
     HWY_ASSERT(delta_w);
     for (size_t p = 0; p < NN; ++p) {
+      const size_t value = HWY_MIN(p, size_t{256});
       // Workaround for incorrect Clang wasm codegen: re-initialize the entire
       // array rather than zero-initialize once and then set lane p to p.
       for (size_t i = 0; i < NN; ++i) {
-        delta_w[i] = static_cast<TW>((i == p) ? p : 0);
+        delta_w[i] = static_cast<TW>((i == p) ? value : 0);
       }
       const VW delta0 = Load(dw, delta_w.get() + 0);
       const VW delta1 = Load(dw, delta_w.get() + NN / 2);
       const VN delta = OrderedDemote2To(dn, delta0, delta1);
 
-      const VW expected = InsertLane(f0, p / 2, static_cast<TW>(p));
+      const VW expected = InsertLane(f0, p / 2, static_cast<TW>(value));
       {
         const VW actual = WidenMulPairwiseAdd(dw, delta, bf1);
         HWY_ASSERT_VEC_EQ(dw, expected, actual);
