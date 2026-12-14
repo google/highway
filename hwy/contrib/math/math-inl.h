@@ -464,9 +464,9 @@ struct ErfImpl<float> {
     return MulAdd(x, Estrin(z, kT0, kT1, kT2, kT3, kT4, kT5, kT6), x);
   }
 
-  // Division-free parallel approximation for 1 - erfc(x) = 1 - exp(-x^2) *
-  // Q(x - 2) over |x| in [1, 4]. Since -x^2 lies in [-16, -1], exp(-x^2) never
-  // overflows or underflows into subnormals and runs in parallel with Q(x - 2).
+  // Division-free approximation for 1 - erfc(x) = 1 - exp(-x^2) * Q(x - 2)
+  // over |x| in [1, 4], where -x^2 lies in [-16, -1] so exp(-x^2) never
+  // overflows or underflows into subnormals.
   template <class D, class V = VFromD<D>, HWY_IF_F32_D(D)>
   HWY_INLINE V LargeErf(D d, V x, V z) {
     const V kOne = Set(d, +1.0f);
