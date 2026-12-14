@@ -14,6 +14,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include <unordered_map>
@@ -599,6 +601,128 @@ HWY_NOINLINE void TestAllGenerator() {
   TestRandomGenerator<uint64_t>();
 }
 
+template <class Traits>
+static HWY_NOINLINE void TestSmallPivotForTraits() {
+  using LaneType = typename Traits::LaneType;
+  const CappedTag<LaneType, 64 / sizeof(LaneType)> d;
+  SharedTraits<Traits> st;
+  const size_t N = Lanes(d);
+  constexpr size_t kLPK = st.LanesPerKey();
+  const size_t base_case_num = SortConstants::BaseCaseNumLanes(N);
+  const size_t max_len = 8 * base_case_num + N + kLPK;
+
+  auto aligned_keys = hwy::AllocateAligned<LaneType>(max_len);
+  HWY_ASSERT(aligned_keys);
+  HWY_ALIGN LaneType
+      buf[SortConstants::BufBytes<LaneType>(HWY_MAX_BYTES) / sizeof(LaneType)];
+
+  const size_t lengths[] = {base_case_num + kLPK, base_case_num + N,
+                            2 * base_case_num,    4 * base_case_num,
+                            8 * base_case_num,    8 * base_case_num + kLPK};
+  for (size_t raw_len : lengths) {
+    const size_t len = raw_len & ~(kLPK - 1);
+    if (len <= base_case_num || len > max_len) continue;
+    const size_t nkeys = len / kLPK;
+    for (int pattern = 0; pattern < 6; ++pattern) {
+      LaneType* keys = aligned_keys.get();
+      for (size_t k = 0; k < nkeys; ++k) {
+        size_t val = 0;
+        if (pattern == 0) {
+          val = 7;
+        } else if (pattern == 1) {
+          val = (k & 1) ? 10 : 3;
+        } else if (pattern == 2) {
+          val = k + 1;
+        } else if (pattern == 3) {
+          val = nkeys - k;
+        } else if (pattern == 4) {
+          val = (k < nkeys - 1 - k ? k : nkeys - 1 - k) + 1;
+        } else {
+          val = ((k * 37 + 13) % 19) + 1;
+        }
+        if constexpr (kLPK == 1) {
+          if constexpr (Traits::IsKV()) {
+            keys[k] = static_cast<LaneType>((static_cast<uint64_t>(val) << 32) |
+                                            static_cast<uint64_t>(k));
+          } else {
+            keys[k] = static_cast<LaneType>(val);
+          }
+        } else {
+          keys[2 * k] = static_cast<LaneType>(Traits::IsKV() ? k : val);
+          keys[2 * k + 1] = static_cast<LaneType>(val);
+        }
+      }
+
+      Vec<decltype(d)> pivot = Zero(d);
+      const bool ok = detail::TrySmallPivot(d, st, keys, len, buf, pivot);
+      if (pattern == 0) {
+        HWY_ASSERT(!ok);
+      } else if (pattern == 2 || pattern == 3 || pattern == 4) {
+        HWY_ASSERT(ok);
+      }
+      if (ok) {
+        const size_t bound = detail::Partition(d, st, keys, len, pivot, buf);
+        HWY_ASSERT(bound >= kLPK && bound <= len - kLPK);
+        HWY_ASSERT_EQ(size_t{0}, bound % kLPK);
+        HWY_ALIGN LaneType pivot_lanes[HWY_MAX_BYTES / sizeof(LaneType)];
+        Store(pivot, d, pivot_lanes);
+        for (size_t i = 0; i < bound; i += kLPK) {
+          HWY_ASSERT(!st.Compare1(pivot_lanes, keys + i));
+        }
+        for (size_t i = bound; i < len; i += kLPK) {
+          HWY_ASSERT(st.Compare1(pivot_lanes, keys + i));
+        }
+      }
+
+      // Also verify full Sort output on this pattern and length.
+      Sort(d, st, keys, len, buf);
+      for (size_t i = kLPK; i < len; i += kLPK) {
+        HWY_ASSERT(!st.Compare1(keys + i, keys + i - kLPK));
+      }
+    }
+  }
+}
+
+HWY_NOINLINE void TestAllSmallPivot() {
+  TestSmallPivotForTraits<TraitsLane<OrderAscending<int16_t>>>();
+  TestSmallPivotForTraits<TraitsLane<OrderAscending<int32_t>>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<int32_t>>>();
+  TestSmallPivotForTraits<TraitsLane<OrderAscending<int64_t>>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<int64_t>>>();
+  TestSmallPivotForTraits<TraitsLane<OrderAscending<float>>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<float>>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderAscendingKV64>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderDescendingKV64>>();
+#if HWY_HAVE_FLOAT64
+  TestSmallPivotForTraits<TraitsLane<OrderAscending<double>>>();
+#endif
+#if !HAVE_INTEL && !HWY_BROKEN_U128
+  TestSmallPivotForTraits<Traits128<OrderAscending128>>();
+  TestSmallPivotForTraits<Traits128<OrderDescending128>>();
+  TestSmallPivotForTraits<Traits128<detail::OrderAscendingKV128>>();
+  TestSmallPivotForTraits<Traits128<detail::OrderDescendingKV128>>();
+#endif
+
+  // Signed-zero float edge case: all -0.0f / +0.0f must fall back cleanly.
+  {
+    const CappedTag<float, 64 / sizeof(float)> df;
+    SharedTraits<TraitsLane<OrderAscending<float>>> stf;
+    const size_t len = SortConstants::BaseCaseNumLanes(Lanes(df)) + Lanes(df);
+    auto keys = hwy::AllocateAligned<float>(len);
+    HWY_ASSERT(keys);
+    HWY_ALIGN float
+        buf[SortConstants::BufBytes<float>(HWY_MAX_BYTES) / sizeof(float)];
+    for (size_t i = 0; i < len; ++i) keys[i] = (i & 1) ? -0.0f : 0.0f;
+    Vec<decltype(df)> pivot = Zero(df);
+    HWY_ASSERT(!detail::TrySmallPivot(df, stf, keys.get(), len, buf, pivot));
+    for (size_t i = len / 2; i < len; ++i) keys[i] = 1.0f;
+    HWY_ASSERT(detail::TrySmallPivot(df, stf, keys.get(), len, buf, pivot));
+    const size_t bound =
+        detail::Partition(df, stf, keys.get(), len, pivot, buf);
+    HWY_ASSERT(bound > 0 && bound < len);
+  }
+}
+
 #else
 static void TestAllFloatLargerSmaller() {}
 static void TestAllFloatInf() {}
@@ -607,6 +731,7 @@ static void TestAllBaseCase() {}
 static void TestAllPartition() {}
 static void TestSignedZeroPartition() {}
 static void TestAllGenerator() {}
+static void TestAllSmallPivot() {}
 #endif  // VQSORT_ENABLED
 
 }  // namespace
@@ -626,6 +751,7 @@ HWY_EXPORT_AND_TEST_P(SortTest, TestAllBaseCase);
 HWY_EXPORT_AND_TEST_P(SortTest, TestAllPartition);
 HWY_EXPORT_AND_TEST_P(SortTest, TestSignedZeroPartition);
 HWY_EXPORT_AND_TEST_P(SortTest, TestAllGenerator);
+HWY_EXPORT_AND_TEST_P(SortTest, TestAllSmallPivot);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy
