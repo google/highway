@@ -2733,7 +2733,7 @@ HWY_INLINE V Tanh(const D d, V x) {
       qf = ConvertTo(d, qi);
       pow2q = exp_impl.Pow2I(d, qi);
     } else {
-      const auto qi = exp_impl.ToInt32(d, q_approx);
+      const auto qi = DemoteInRangeTo(di32, q_approx);
       qf = PromoteTo(d, qi);
       pow2q = exp_impl.Pow2I(d, qi);
     }
