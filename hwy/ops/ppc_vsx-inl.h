@@ -624,9 +624,12 @@ HWY_API Vec128<T, N> operator^(Vec128<T, N> a, Vec128<T, N> b) {
 #define HWY_NATIVE_POPCNT
 #endif
 
-template <typename T, size_t N, HWY_IF_UNSIGNED(T)>
+// vec_popcnt returns unsigned vectors even for signed inputs.
+template <typename T, size_t N, HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> PopulationCount(Vec128<T, N> v) {
-  return Vec128<T, N>{vec_popcnt(v.raw)};
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  return BitCast(d, VFromD<decltype(du)>{vec_popcnt(BitCast(du, v).raw)});
 }
 
 // ================================================== SIGN
@@ -5103,14 +5106,7 @@ HWY_API Mask128<T, N> IsFinite(Vec128<T, N> v) {
 
 // ================================================== CRYPTO
 
-#if !HWY_S390X_HAVE_Z14 && !defined(HWY_DISABLE_PPC8_CRYPTO)
-
-// Per-target flag to prevent generic_ops-inl.h from defining AESRound.
-#ifdef HWY_NATIVE_AES
-#undef HWY_NATIVE_AES
-#else
-#define HWY_NATIVE_AES
-#endif
+#if HWY_NATIVE_AES
 
 namespace detail {
 #if HWY_COMPILER_CLANG && HWY_COMPILER_CLANG < 1600
@@ -5262,7 +5258,7 @@ HWY_API Vec128<uint64_t, N> CLMulUpper(Vec128<uint64_t, N> a,
 #endif
 }
 
-#endif  // !defined(HWY_DISABLE_PPC8_CRYPTO)
+#endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
 
@@ -5590,8 +5586,8 @@ template <class D, HWY_IF_V_SIZE_LE_D(D, 8)>
 HWY_API bool AllTrue(D d, MFromD<D> mask) {
   const Full128<TFromD<D>> d_full;
   constexpr size_t kN = MaxLanes(d);
-  return AllTrue(
-      d_full, Or(MFromD<decltype(d_full)>{mask.raw}, Not(FirstN(d_full, kN))));
+  return AllTrue(d_full,
+                 Or(MFromD<decltype(d_full)>{mask.raw}, AfterN(d_full, kN)));
 }
 
 template <class D>

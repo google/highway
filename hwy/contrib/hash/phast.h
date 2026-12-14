@@ -86,7 +86,7 @@ class PhastSeeds {
   PhastSeeds& operator=(PhastSeeds&&) = default;
 
   // For GatherSeeds() in phast-inl.h.
-  const uint32_t* Data() const { return words_.data(); }
+  const uint32_t* Data() const HWY_LIFETIME_BOUND { return words_.data(); }
 
   HWY_INLINE uint32_t Get(uint32_t bucket_idx) const {
     const uint32_t bit_idx = (bucket_idx & 3) * 8;

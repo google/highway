@@ -51,14 +51,18 @@
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
+namespace {
 
 static_assert(
     !IsSigned<BTREE_KEY_T>(),
     "BTREE_KEY_T must be an unsigned StorageKeyT (uint32_t or uint64_t)");
 
+using TreeLeaf = hwy::LeafNode<BTREE_KEY_T>;
+using TreeState = hwy::BTreeState<BTREE_KEY_T, TreeLeaf>;
+
+#if HWY_TARGET != HWY_SCALAR
+
 using TreeEngine = HWY_NAMESPACE::BTree<HWY_NAMESPACE::SetTraits<BTREE_KEY_T>>;
-using TreeState = typename TreeEngine::State;
-using TreeLeaf = typename TreeEngine::Leaf;
 
 static_assert(
     sizeof(typename TreeEngine::const_iterator) ==
@@ -68,6 +72,10 @@ static_assert(
     alignof(typename TreeEngine::const_iterator) ==
         alignof(typename hwy::BTreeSet<BTREE_KEY_T>::const_iterator),
     "TreeEngine::const_iterator must match BTreeSet::const_iterator alignment");
+static_assert(hwy::IsStandardLayout<typename TreeEngine::const_iterator>() &&
+                  hwy::IsStandardLayout<
+                      typename hwy::BTreeSet<BTREE_KEY_T>::const_iterator>(),
+              "BTreeSet const_iterator types must be standard layout");
 
 // The *Impl functions below wrap a short-lived engine adapter around the
 // BTreeSet's state and run the corresponding engine operation on it. Engine
@@ -149,8 +157,9 @@ std::pair<TreeLeaf*, size_t> SetInsertHintImpl(TreeState* state,
                                                size_t hint_slot,
                                                BTREE_KEY_T key) {
   TreeEngine tree(state);
-  auto it = tree.insert(
-      typename TreeEngine::const_iterator(hint_leaf, hint_slot), key);
+  auto hint = detail::BTreeIteratorAccess::MakeConstIterator(tree, hint_leaf,
+                                                             hint_slot);
+  auto it = tree.insert(hint, key);
   return {it.leaf(), it.slot()};
 }
 
@@ -162,7 +171,8 @@ void SetEraseImpl(TreeState* state, BTREE_KEY_T key, size_t* out_erased) {
 void SetEraseIterImpl(TreeState* state, const TreeLeaf* leaf, size_t slot,
                       TreeLeaf** out_leaf, size_t* out_slot) {
   TreeEngine tree(state);
-  auto it = tree.erase(typename TreeEngine::const_iterator(leaf, slot));
+  auto pos = detail::BTreeIteratorAccess::MakeConstIterator(tree, leaf, slot);
+  auto it = tree.erase(pos);
   *out_leaf = it.leaf();
   *out_slot = it.slot();
 }
@@ -192,6 +202,71 @@ void SetLowerBoundBatchImpl(const TreeState* state,
       sign_mask);
 }
 
+#else  // HWY_TARGET == HWY_SCALAR
+
+void SetClearImpl(TreeState*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetCopyConstructImpl(TreeState*, const TreeState*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetCopyAssignImpl(TreeState*, const TreeState*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetMoveAssignImpl(TreeState*, TreeState*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetMoveConstructImpl(TreeState*, TreeState*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetBuildImpl(const BTREE_KEY_T* HWY_RESTRICT, size_t, float, BTREE_KEY_T,
+                  TreeState*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+bool SetContainsImpl(const TreeState*, BTREE_KEY_T) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+std::pair<const TreeLeaf*, size_t> SetLowerBoundImpl(const TreeState*,
+                                                     BTREE_KEY_T) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+std::pair<const TreeLeaf*, size_t> SetUpperBoundImpl(const TreeState*,
+                                                     BTREE_KEY_T) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+std::pair<const TreeLeaf*, size_t> SetFindImpl(const TreeState*, BTREE_KEY_T) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetInsertImpl(TreeState*, BTREE_KEY_T, TreeLeaf**, size_t*, bool*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+std::pair<TreeLeaf*, size_t> SetInsertHintImpl(TreeState*, const TreeLeaf*,
+                                               size_t, BTREE_KEY_T) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetEraseImpl(TreeState*, BTREE_KEY_T, size_t*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetEraseIterImpl(TreeState*, const TreeLeaf*, size_t, TreeLeaf**,
+                      size_t*) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetContainsBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT,
+                          size_t, BTREE_KEY_T, bool* HWY_RESTRICT) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetFindBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT, size_t,
+                      BTREE_KEY_T, void* HWY_RESTRICT) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+void SetLowerBoundBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT,
+                            size_t, BTREE_KEY_T, void* HWY_RESTRICT) {
+  HWY_ABORT("BTreeSet is not supported on HWY_SCALAR");
+}
+
+#endif  // HWY_TARGET != HWY_SCALAR
+
+}  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy

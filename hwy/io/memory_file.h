@@ -47,7 +47,7 @@ class HWY_IO_DLLEXPORT MemoryFile : public detail::ClosableFile {
   // builds, a null `bytes.data()` is treated as empty regardless of
   // `bytes.size()`; debug/ASan builds assert `bytes.data() != nullptr ||
   // bytes.empty()`.
-  explicit MemoryFile(Span<const uint8_t> bytes)
+  explicit MemoryFile(Span<const uint8_t> bytes HWY_LIFETIME_BOUND)
       // Never mutated when `read_only_` is true
       // (`Write`/`MaybeSpanForWrite`/`SetSize` reject).
       : data_(NonNullData(const_cast<uint8_t*>(bytes.data()))),
@@ -63,7 +63,7 @@ class HWY_IO_DLLEXPORT MemoryFile : public detail::ClosableFile {
   // - kRead: read-only (`Size() == buffer.size()`).
   // A null `buffer.data()` is treated as empty (zero capacity) regardless of
   // `buffer.size()`, so that writes cannot reach the internal dummy byte.
-  MemoryFile(Span<uint8_t> buffer, FileMode mode)
+  MemoryFile(Span<uint8_t> buffer HWY_LIFETIME_BOUND, FileMode mode)
       : data_(NonNullData(buffer.data())),
         capacity_(SizeOrZero(buffer.data(), buffer.size())),
         size_(mode == FileMode::kWriteTruncate || mode == FileMode::kWriteNew
@@ -141,7 +141,8 @@ class HWY_IO_DLLEXPORT MemoryFile : public detail::ClosableFile {
 
   Status Read(uint64_t offset, Span<uint8_t> to) const override;
 
-  Span<const uint8_t> MaybeSpan(uint64_t offset, size_t size) const override;
+  Span<const uint8_t> MaybeSpan(uint64_t offset,
+                                size_t size) const HWY_LIFETIME_BOUND override;
 
   // The following return non-owning views of [0, Size()), or an error if
   // closed. They are all coherent with `Write` because they view the backing
@@ -159,7 +160,8 @@ class HWY_IO_DLLEXPORT MemoryFile : public detail::ClosableFile {
   // Note: when `size != 0`, extends `Size()` immediately before the caller
   // populates the returned span, so concurrent readers must synchronize
   // externally with `MaybeSpanForWrite`.
-  Span<uint8_t> MaybeSpanForWrite(uint64_t offset, size_t size) override;
+  Span<uint8_t> MaybeSpanForWrite(uint64_t offset,
+                                  size_t size) HWY_LIFETIME_BOUND override;
 
   Status Sync() override { return CheckWritable(); }
 
@@ -168,7 +170,7 @@ class HWY_IO_DLLEXPORT MemoryFile : public detail::ClosableFile {
   // `data()` pointer even when constructed from a default `{nullptr, 0}` span
   // (never dereferenced because `SizeOrZero` ensures `capacity_ == 0` whenever
   // `p == nullptr`).
-  static uint8_t* NonNullData(uint8_t* p) {
+  static uint8_t* NonNullData(uint8_t* p HWY_LIFETIME_BOUND) {
     static uint8_t dummy = 0;
     return p != nullptr ? p : &dummy;
   }

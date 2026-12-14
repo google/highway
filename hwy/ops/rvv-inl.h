@@ -84,6 +84,26 @@ template <class D>
 using AdjustSimdTagToMinVecPow2 =
     typename AdjustSimdTagToMinVecPow2_t<RemoveConst<D>>::type;
 
+// RVV only supports LMUL >= SEW/64 (and <= 8); returns whether that holds for
+// D. Note that SEW = sizeof(T)*8 and LMUL = 1 << d.Pow2(). Add 3 to Pow2 to
+// avoid negative shift counts.
+template <class D>
+constexpr bool IsSupportedLMUL(D d) {
+  return d.Pow2() >= -3 && d.Pow2() <= 3 &&
+         (size_t{1} << (d.Pow2() + 3)) >= sizeof(TFromD<D>);
+}
+
+// True if d fills all lanes of its underlying VFromD<D> register/group, i.e.,
+// Lanes(d) == VLMAX of VFromD<D> (uncapped and using a native, non-virtual
+// LMUL). Prefer this over detail::IsFull, which requires kPow2 == 0 and is
+// therefore always false for native fractional LMULs (mf8..mf2) and register
+// groups (m2..m8). Note: returns false for virtual LMULs (!IsSupportedLMUL),
+// where VFromD<D> is twice as wide as d.
+template <typename T, size_t N, int kPow2>
+constexpr bool IsFullLMUL(Simd<T, N, kPow2> d) {
+  return N == HWY_LANES(T) && IsSupportedLMUL(d);
+}
+
 }  // namespace detail
 
 // ================================================== MACROS
@@ -545,7 +565,7 @@ HWY_RVV_FOREACH(HWY_SPECIALIZE, _, _, _ALL)
     /* same result as HWY_MIN(cap, Lanes(d)) */                                \
                                                                                \
     /* If no cap, avoid the HWY_MIN. */                                        \
-    return detail::IsFull(d)                                                   \
+    return detail::IsFullLMUL(d)                                               \
                ? __riscv_vsetvl_e##SEW##LMUL(cap)                              \
                : __riscv_vsetvl_e##SEW##LMUL(HWY_MIN(cap, kMaxLanes));         \
   }
@@ -557,11 +577,10 @@ HWY_RVV_FOREACH(HWY_SPECIALIZE, _, _, _ALL)
                       MLEN, NAME, OP)                                          \
   template <size_t N>                                                          \
   HWY_API size_t NAME(HWY_RVV_D(BASE, SEW, N, SHIFT) d) {                      \
-    constexpr size_t kFull = HWY_LANES(HWY_RVV_T(BASE, SEW));                  \
     constexpr size_t kCap = MaxLanes(d);                                       \
     /* If no cap, avoid generating a constant by using VLMAX. */               \
-    return N == kFull ? __riscv_vsetvlmax_e##SEW##LMUL()                       \
-                      : __riscv_vsetvl_e##SEW##LMUL(kCap);                     \
+    return detail::IsFullLMUL(d) ? __riscv_vsetvlmax_e##SEW##LMUL()            \
+                                 : __riscv_vsetvl_e##SEW##LMUL(kCap);          \
   }                                                                            \
   template <size_t N>                                                          \
   HWY_API size_t Capped##NAME(HWY_RVV_D(BASE, SEW, N, SHIFT) d, size_t cap) {  \
@@ -637,22 +656,27 @@ HWY_RVV_FOREACH(HWY_SPECIALIZE, _, _, _ALL)
                            SHIFT, MLEN, NAME, OP)                             \
   template <size_t N>                                                         \
   HWY_API size_t NAME(HWY_RVV_D(BASE, SEW, N, SHIFT) d) {                     \
+    constexpr size_t kFull = HWY_LANES(HWY_RVV_T(BASE, SEW));                 \
     constexpr size_t kCap = MaxLanes(d);                                      \
     /* In case of virtual LMUL (intrinsics do not provide "uint16mf8_t") */   \
     /* vsetvl may or may not be correct, so do it ourselves. */               \
     const size_t actual =                                                     \
         detail::ScaleByPower(__riscv_vlenb() / (SEW / 8), SHIFT);             \
-    return HWY_MIN(actual, kCap);                                             \
+    /* Do not use IsFull or IsFullLMUL: both are false for virtual LMULs, */  \
+    /* whereas actual already scaled down by SHIFT. */                        \
+    return N == kFull ? actual : HWY_MIN(actual, kCap);                       \
   }                                                                           \
   template <size_t N>                                                         \
   HWY_API size_t Capped##NAME(HWY_RVV_D(BASE, SEW, N, SHIFT) d, size_t cap) { \
+    constexpr size_t kFull = HWY_LANES(HWY_RVV_T(BASE, SEW));                 \
     /* In case of virtual LMUL (intrinsics do not provide "uint16mf8_t") */   \
     /* vsetvl may or may not be correct, so do it ourselves. */               \
     const size_t actual =                                                     \
         detail::ScaleByPower(__riscv_vlenb() / (SEW / 8), SHIFT);             \
-    /* If no cap, avoid an extra HWY_MIN. */                                  \
-    return detail::IsFull(d) ? HWY_MIN(actual, cap)                           \
-                             : HWY_MIN(HWY_MIN(actual, cap), MaxLanes(d));    \
+    /* If no cap, avoid an extra HWY_MIN. Do not use IsFull or IsFullLMUL */  \
+    /* (both are false for virtual LMULs). */                                 \
+    return N == kFull ? HWY_MIN(actual, cap)                                  \
+                      : HWY_MIN(HWY_MIN(actual, cap), MaxLanes(d));           \
   }
 
 HWY_RVV_FOREACH(HWY_RVV_LANES, Lanes, setvlmax_e, _ALL)
@@ -3792,8 +3816,10 @@ template <size_t kIndex, class D>
 static HWY_INLINE HWY_MAYBE_UNUSED VFromD<AdjustSimdTagToMinVecPow2<Half<D>>>
 Get(D d, VFromD<D> v) {
   static_assert(kIndex == 0 || kIndex == 1, "kIndex must be 0 or 1");
-  HWY_IF_CONSTEXPR(kIndex == 0 || detail::IsFull(d)) { return Get<kIndex>(v); }
-  HWY_IF_CONSTEXPR(kIndex != 0 && !detail::IsFull(d)) {
+  HWY_IF_CONSTEXPR(kIndex == 0 || detail::IsFullLMUL(d)) {
+    return Get<kIndex>(v);
+  }
+  HWY_IF_CONSTEXPR(kIndex != 0 && !detail::IsFullLMUL(d)) {
     const AdjustSimdTagToMinVecPow2<Half<decltype(d)>> dh;
     const size_t slide_down_amt =
         (dh.Pow2() < DFromV<decltype(v)>().Pow2()) ? Lanes(dh) : (Lanes(d) / 2);
@@ -3841,11 +3867,11 @@ HWY_RVV_FOREACH(HWY_RVV_PARTIAL_VEC_SET_HALF_SMALLEST, PartialVecSetHalf, mv,
   HWY_API HWY_RVV_V(BASE, SEW, LMUL)                                          \
       NAME(HWY_RVV_D(BASE, SEW, N, SHIFT) d, HWY_RVV_V(BASE, SEW, LMUL) dest, \
            HWY_RVV_V(BASE, SEW, LMULH) v) {                                   \
-    HWY_IF_CONSTEXPR(detail::IsFull(d)) {                                     \
+    HWY_IF_CONSTEXPR(detail::IsFullLMUL(d)) {                                 \
       return __riscv_v##OP##_v_##CHAR##SEW##LMULH##_##CHAR##SEW##LMUL(        \
           dest, kIndex, v); /* no AVL */                                      \
     }                                                                         \
-    HWY_IF_CONSTEXPR(!detail::IsFull(d)) {                                    \
+    HWY_IF_CONSTEXPR(!detail::IsFullLMUL(d)) {                                \
       const Half<decltype(d)> dh;                                             \
       return PartialVecSetHalf<kIndex>(dest, v, Lanes(dh));                   \
     }                                                                         \
@@ -3919,7 +3945,7 @@ template <class D>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
   v = detail::SlideDown(v, amt);
   // Zero out upper lanes if v is a partial vector
-  if (MaxLanes(d) < MaxLanes(DFromV<decltype(v)>())) {
+  if (!detail::IsFullLMUL(d)) {
     v = detail::SlideUp(v, Zero(d), Lanes(d) - amt);
   }
   return v;
@@ -3980,18 +4006,6 @@ HWY_API VFromD<D2> ZeroExtendVector(D2 d2, const V lo) {
 }
 
 // ------------------------------ Lower/UpperHalf
-
-namespace detail {
-
-// RVV may only support LMUL >= SEW/64; returns whether that holds for D. Note
-// that SEW = sizeof(T)*8 and LMUL = 1 << d.Pow2(). Add 3 to Pow2 to avoid
-// negative shift counts.
-template <class D>
-constexpr bool IsSupportedLMUL(D d) {
-  return (size_t{1} << (d.Pow2() + 3)) >= sizeof(TFromD<D>);
-}
-
-}  // namespace detail
 
 // If IsSupportedLMUL, just 'truncate' i.e. halve LMUL.
 template <class DH, hwy::EnableIf<detail::IsSupportedLMUL(DH())>* = nullptr>
@@ -4092,7 +4106,7 @@ template <class D>
 HWY_API VFromD<D> Slide1Down(D d, VFromD<D> v) {
   v = detail::Slide1DownImpl(v);
   // Zero out upper lanes if v is a partial vector
-  if (MaxLanes(d) < MaxLanes(DFromV<decltype(v)>())) {
+  if (!detail::IsFullLMUL(d)) {
     v = detail::SlideUp(v, Zero(d), Lanes(d) - 1);
   }
   return v;
@@ -4107,7 +4121,7 @@ HWY_API VFromD<D> Slide1Down(D d, VFromD<D> v) {
 template <class D>
 HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> v) {
   v = detail::Slide1UpOrImpl(v, no);
-  if (MaxLanes(d) < MaxLanes(DFromV<decltype(v)>())) {
+  if (!detail::IsFullLMUL(d)) {
     v = detail::SlideUp(v, Zero(d), Lanes(d));
   }
   return v;
@@ -4115,7 +4129,7 @@ HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> v) {
 
 template <class D>
 HWY_API VFromD<D> Slide1DownOr(TFromD<D> no, D d, VFromD<D> v) {
-  if (MaxLanes(d) < MaxLanes(DFromV<decltype(v)>())) {
+  if (!detail::IsFullLMUL(d)) {
     const auto v_no = InsertLane(Zero(d), /*i=*/0, no);
     return detail::SlideUp(detail::Slide1DownImpl(v), v_no, Lanes(d) - 1);
   } else {
@@ -6508,6 +6522,98 @@ HWY_API MFromD<D> SetMask(D d, bool val) {
 #endif
 }
 
+// ------------------------------ ConcatEvenBlocks / ConcatOddBlocks (Compress)
+// (generic_ops-inl.h handles <= 16 bytes; callers ensure at least two blocks.)
+
+namespace detail {
+
+// Widest unsigned lane type with a real (non virtual) RVV LMUL for D.Pow2():
+// uint64_t for Pow2 >= 0, uint32_t for -1, uint16_t for -2, uint8_t for -3.
+template <class D>
+using ConcatBlocksLaneT =
+    UnsignedFromSize<size_t{1} << HWY_MIN(3, HWY_MAX(0, HWY_POW2_D(D) + 3))>;
+
+#if HWY_COMPILER_CLANG >= 1700 || HWY_COMPILER_GCC_ACTUAL >= 1400
+template <bool kOdd, class DU, HWY_IF_T_SIZE_D(DU, 8)>
+HWY_INLINE MFromD<DU> BlockParityMask(DU du) {
+  const ScalableTag<uint8_t, SufficientPow2ForMask<DU>()> du8;
+  return U8MaskBitsVecToMask(
+      du, ChangeLMUL(ScalableTag<uint8_t>(),
+                     Set(du8, static_cast<uint8_t>(kOdd ? 0xCCu : 0x33u))));
+}
+
+template <bool kOdd, class DU, HWY_IF_T_SIZE_D(DU, 4)>
+HWY_INLINE MFromD<DU> BlockParityMask(DU du) {
+  const ScalableTag<uint8_t, SufficientPow2ForMask<DU>()> du8;
+  return U8MaskBitsVecToMask(
+      du, ChangeLMUL(ScalableTag<uint8_t>(),
+                     Set(du8, static_cast<uint8_t>(kOdd ? 0xF0u : 0x0Fu))));
+}
+
+template <bool kOdd, class DU, HWY_IF_T_SIZE_D(DU, 2)>
+HWY_INLINE MFromD<DU> BlockParityMask(DU du) {
+  constexpr int kPow2 = HWY_MAX(SufficientPow2ForMask<DU>(), -2);
+  const ScalableTag<uint8_t, kPow2> du8;
+  const ScalableTag<uint16_t, kPow2> du16;
+  return U8MaskBitsVecToMask(
+      du, ChangeLMUL(ScalableTag<uint8_t>(),
+                     BitCast(du8, Set(du16, static_cast<uint16_t>(
+                                                kOdd ? 0xFF00u : 0x00FFu)))));
+}
+
+template <bool kOdd, class DU, HWY_IF_T_SIZE_D(DU, 1)>
+HWY_INLINE MFromD<DU> BlockParityMask(DU du) {
+  constexpr int kPow2 = HWY_MAX(SufficientPow2ForMask<DU>(), -1);
+  const ScalableTag<uint8_t, kPow2> du8;
+  const ScalableTag<uint32_t, kPow2> du32;
+  return U8MaskBitsVecToMask(
+      du,
+      ChangeLMUL(ScalableTag<uint8_t>(),
+                 BitCast(du8, Set(du32, kOdd ? 0xFFFF0000u : 0x0000FFFFu))));
+}
+#else
+template <bool kOdd, class DU>
+HWY_INLINE MFromD<DU> BlockParityMask(DU /*du*/) {
+  using TU = TFromD<DU>;
+  constexpr TU kLanesPerBlock = static_cast<TU>(16 / sizeof(TU));
+  const auto masked = AndS(Iota0(DFromV<VFromD<DU>>()), kLanesPerBlock);
+  return kOdd ? NeS(masked, TU{0}) : EqS(masked, TU{0});
+}
+#endif  // HWY_COMPILER_CLANG >= 1700 || HWY_COMPILER_GCC_ACTUAL >= 1400
+
+template <bool kOdd, class D, HWY_IF_POW2_LE_D(D, 2)>
+HWY_INLINE VFromD<D> ConcatParityBlocks(D d, VFromD<D> hi, VFromD<D> lo) {
+  using TU = ConcatBlocksLaneT<D>;
+  const Repartition<TU, decltype(d)> du;
+  const Twice<decltype(du)> dt;
+  const VFromD<decltype(dt)> hl = Combine(dt, BitCast(du, hi), BitCast(du, lo));
+  return BitCast(d, LowerHalf(du, Compress(hl, BlockParityMask<kOdd>(dt))));
+}
+
+template <bool kOdd, class D, HWY_IF_POW2_GT_D(D, 2)>
+HWY_INLINE VFromD<D> ConcatParityBlocks(D d, VFromD<D> hi, VFromD<D> lo) {
+  const Repartition<uint64_t, decltype(d)> du;
+  const Half<decltype(du)> dh;
+  const MFromD<decltype(du)> mask = BlockParityMask<kOdd>(du);
+  const VFromD<decltype(dh)> hi_half =
+      LowerHalf(dh, Compress(BitCast(du, hi), mask));
+  const VFromD<decltype(dh)> lo_half =
+      LowerHalf(dh, Compress(BitCast(du, lo), mask));
+  return BitCast(d, Combine(du, hi_half, lo_half));
+}
+
+}  // namespace detail
+
+template <class D, HWY_IF_V_SIZE_GT_D(D, 16)>
+HWY_API VFromD<D> ConcatEvenBlocks(D d, VFromD<D> hi, VFromD<D> lo) {
+  return detail::ConcatParityBlocks</*kOdd=*/false>(d, hi, lo);
+}
+
+template <class D, HWY_IF_V_SIZE_GT_D(D, 16)>
+HWY_API VFromD<D> ConcatOddBlocks(D d, VFromD<D> hi, VFromD<D> lo) {
+  return detail::ConcatParityBlocks</*kOdd=*/true>(d, hi, lo);
+}
+
 // ------------------------------ Abs (Max, Neg)
 
 template <class V, HWY_IF_SIGNED_V(V)>
@@ -6519,18 +6625,34 @@ HWY_RVV_FOREACH_F(HWY_RVV_RETV_ARGV2, Abs, fsgnjx, _ALL)
 
 #undef HWY_RVV_RETV_ARGV2
 
-#ifdef HWY_NATIVE_MASKED_ABS
-#undef HWY_NATIVE_MASKED_ABS
+#ifdef HWY_NATIVE_MASKED_ABS_INT
+#undef HWY_NATIVE_MASKED_ABS_INT
 #else
-#define HWY_NATIVE_MASKED_ABS
+#define HWY_NATIVE_MASKED_ABS_INT
+#endif
+
+#ifdef HWY_NATIVE_MASKED_ABS_FLOAT
+#undef HWY_NATIVE_MASKED_ABS_FLOAT
+#else
+#define HWY_NATIVE_MASKED_ABS_FLOAT
 #endif
 
 template <class V, HWY_IF_SIGNED_V(V), class M>
 HWY_API V MaskedAbsOr(V no, M m, V v) {
-  return IfThenElse(m, Abs(v), no);
+  return MaskedMaxOr(no, m, v, Neg(v));
 }
 
-template <class V, HWY_IF_SIGNED_V(V), class M>
+namespace detail {
+// fsgnjx(v, v) clears the sign bit, see Abs.
+HWY_RVV_FOREACH_F(HWY_RVV_RETV_ARGMVV, MaskedFsgnjxOr, fsgnjx, _ALL)
+}  // namespace detail
+
+template <class V, HWY_IF_FLOAT_V(V), class M>
+HWY_API V MaskedAbsOr(V no, M m, V v) {
+  return detail::MaskedFsgnjxOr(no, m, v, v);
+}
+
+template <class V, HWY_IF_NOT_UNSIGNED_V(V), class M>
 HWY_API V MaskedAbs(M m, V v) {
   const DFromV<V> d;
   return MaskedAbsOr(Zero(d), m, v);

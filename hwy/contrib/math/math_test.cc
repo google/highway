@@ -42,6 +42,11 @@ namespace hwy {
 namespace HWY_NAMESPACE {
 namespace {
 
+template <typename T>
+T TgammaRefDouble(T x) {
+  return static_cast<T>(std::tgamma(static_cast<double>(x)));
+}
+
 // clang-format off
 DEFINE_MATH_TEST(Erf,
   std::erf,   CallErf,   -FLT_MAX,   +FLT_MAX,    4,
@@ -70,9 +75,11 @@ DEFINE_MATH_TEST(Log2,
 DEFINE_MATH_TEST(Cbrt,
   std::cbrt, CallCbrt, -FLT_MAX, +FLT_MAX, 6,
   std::cbrt, CallCbrt, -DBL_MAX, +DBL_MAX, 6)
+// Use double-precision reference for f32 Tgamma: glibc 2.27 tgammaf has up to
+// 5-6 ULP error, which adds to Highway's error and exceeds the 6 ULP limit.
 DEFINE_MATH_TEST(Tgamma,
-  std::tgamma, CallTgamma, +0.5f, +35.0f,  6,
-  std::tgamma, CallTgamma, +0.5,  +171.6,  8)
+  TgammaRefDouble, CallTgamma, +0.5f, +35.0f,  6,
+  std::tgamma,     CallTgamma, +0.5,  +171.6,  8)
 DEFINE_MATH_TEST(LogGamma,
   std::lgamma, CallLogGamma, FLT_TRUE_MIN, +FLT_MAX,  8,
   std::lgamma, CallLogGamma, DBL_TRUE_MIN, +DBL_MAX,   10)

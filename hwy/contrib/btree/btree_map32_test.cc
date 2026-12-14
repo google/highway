@@ -9,11 +9,19 @@
 #include <map>
 #include <vector>
 
+// Skip older x86 and redundant Arm targets (NEON_WITHOUT_AES, SVE2, and
+// SVE2_128 still run) to keep CppCompile time well within CI limits.
+#ifndef HWY_DISABLED_TARGETS
+#define HWY_DISABLED_TARGETS                                              \
+  (HWY_SSE2 | HWY_SSSE3 | HWY_SSE4 | HWY_NEON | HWY_NEON_BF16 | HWY_SVE | \
+   HWY_SVE_256)
+#endif  // HWY_DISABLED_TARGETS
+
 #include "hwy/base.h"
 
 // clang-format off
 #undef HWY_TARGET_INCLUDE
-#define HWY_TARGET_INCLUDE "hwy/contrib/btree/btree_map_test.cc"  // NOLINT
+#define HWY_TARGET_INCLUDE "hwy/contrib/btree/btree_map32_test.cc"  // NOLINT
 // clang-format on
 
 #include "hwy/foreach_target.h"  // IWYU pragma: keep
@@ -38,8 +46,6 @@ enum DefaultFullRangeEnum {
 };
 enum UnscopedSignedEnum32 : int32_t {};
 enum class ScopedUnsignedEnum32 : uint32_t {};
-enum class ScopedSignedEnum64 : int64_t {};
-enum class ScopedUnsignedEnum64 : uint64_t {};
 
 struct Custom32 {
   int16_t a = 0;
@@ -54,69 +60,82 @@ struct Custom32 {
   }
 };
 static_assert(sizeof(Custom32) == 4);
-static_assert(std::is_trivially_copyable_v<Custom32>);
+static_assert(hwy::IsTriviallyCopyable<Custom32>());
 
-struct Custom64 {
-  int32_t a = 0;
-  int32_t b = 0;
+#if (HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_EMU128) && !HWY_IDE
+#define DEFINE_MAP_KEY_STUBS(KeySuffix)               \
+  HWY_NOINLINE void TestBTreeMap##KeySuffix##U32() {} \
+  HWY_NOINLINE void TestBTreeMap##KeySuffix##I32() {} \
+  HWY_NOINLINE void TestBTreeMap##KeySuffix##U64() {} \
+  HWY_NOINLINE void TestBTreeMap##KeySuffix##I64() {} \
+  HWY_NOINLINE void TestBTreeMap##KeySuffix##F32() {} \
+  HWY_NOINLINE void TestBTreeMap##KeySuffix##F64() {}
 
-  constexpr Custom64() = default;
-  constexpr Custom64(int v1, int v2) : a(v1), b(v2) {}
+DEFINE_MAP_KEY_STUBS(U32)
+DEFINE_MAP_KEY_STUBS(I32)
+#undef DEFINE_MAP_KEY_STUBS
 
-  bool operator==(const Custom64& other) const {
-    return a == other.a && b == other.b;
-  }
-};
-static_assert(sizeof(Custom64) == 8);
-static_assert(std::is_trivially_copyable_v<Custom64>);
+HWY_NOINLINE void TestBTreeMapEnum32() {}
+HWY_NOINLINE void TestMapCustomValues32() {}
+HWY_NOINLINE void TestMapBatchOperations32() {}
+HWY_NOINLINE void TestMapSignedBoundaries32() {}
+#else
 
-void TestCustomValues() {
-  // Test 32-bit custom struct value
-  {
-    hwy::BTreeMap<uint32_t, Custom32> map32;
-    map32[10] = Custom32(1, 2);
-    map32[20] = Custom32(3, 4);
-    HWY_ASSERT_EQ(size_t{2}, map32.size());
-    HWY_ASSERT_EQ(true, (map32[10] == Custom32(1, 2)));
-    HWY_ASSERT_EQ(true, (map32[20] == Custom32(3, 4)));
+void TestCustomValues32() {
+  hwy::BTreeMap<uint32_t, Custom32> map32;
+  map32[10] = Custom32(1, 2);
+  map32[20] = Custom32(3, 4);
+  HWY_ASSERT_EQ(size_t{2}, map32.size());
+  HWY_ASSERT_EQ(true, (map32[10] == Custom32(1, 2)));
+  HWY_ASSERT_EQ(true, (map32[20] == Custom32(3, 4)));
 
-    auto it = map32.find(10);
-    HWY_ASSERT_EQ(true, it != map32.end());
-    HWY_ASSERT_EQ(true, (it->second == Custom32(1, 2)));
+  auto it = map32.find(10);
+  HWY_ASSERT_EQ(true, it != map32.end());
+  HWY_ASSERT_EQ(true, (it->second == Custom32(1, 2)));
 
-    auto [it_new, inserted_new] = map32.emplace(30, 5, 6);
-    HWY_ASSERT_EQ(true, inserted_new);
-    HWY_ASSERT_EQ(true, (it_new->second == Custom32(5, 6)));
+  auto [it_new, inserted_new] = map32.emplace(30, 5, 6);
+  HWY_ASSERT_EQ(true, inserted_new);
+  HWY_ASSERT_EQ(true, (it_new->second == Custom32(5, 6)));
 
-    // emplace on existing key must NOT overwrite existing value
-    auto [it_dup, inserted_dup] = map32.emplace(10, 99, 99);
-    HWY_ASSERT_EQ(false, inserted_dup);
-    HWY_ASSERT_EQ(true, (it_dup->second == Custom32(1, 2)));
-    HWY_ASSERT_EQ(true, (map32[10] == Custom32(1, 2)));
+  // emplace on existing key must NOT overwrite existing value
+  auto [it_dup, inserted_dup] = map32.emplace(10, 99, 99);
+  HWY_ASSERT_EQ(false, inserted_dup);
+  HWY_ASSERT_EQ(true, (it_dup->second == Custom32(1, 2)));
+  HWY_ASSERT_EQ(true, (map32[10] == Custom32(1, 2)));
 
-    map32.erase(10);
-    map32.erase(30);
-    HWY_ASSERT_EQ(size_t{1}, map32.size());
-    HWY_ASSERT_EQ(true, map32.find(10) == map32.end());
-  }
+  map32.erase(10);
+  map32.erase(30);
+  HWY_ASSERT_EQ(size_t{1}, map32.size());
+  HWY_ASSERT_EQ(true, map32.find(10) == map32.end());
+}
 
-  // Test 64-bit custom struct value
-  {
-    hwy::BTreeMap<int64_t, Custom64> map64;
-    map64[-100] = Custom64(10, 20);
-    map64[200] = Custom64(30, 40);
-    HWY_ASSERT_EQ(size_t{2}, map64.size());
-    HWY_ASSERT_EQ(true, (map64[-100] == Custom64(10, 20)));
-    HWY_ASSERT_EQ(true, (map64[200] == Custom64(30, 40)));
+void TestPaddedValues32() {
+  VerifyPaddedMapOps<hwy::BTreeMap<uint32_t, Padded32> >(
+      [](Padded32* out, size_t i) {
+        out->tag = static_cast<uint16_t>(i * 13 + 3);
+        out->ok = (i & 1) == 0;
+      });
+  VerifyPaddedMapOps<hwy::BTreeMap<int32_t, Padded64> >(
+      [](Padded64* out, size_t i) {
+        out->id = static_cast<uint32_t>(i * 17 + 1);
+        out->active = (i & 1) != 0;
+      });
+  VerifyPaddedMapOps<hwy::BTreeMap<uint32_t, InteriorPadded64> >(
+      [](InteriorPadded64* out, size_t i) {
+        out->val = static_cast<uint16_t>(i * 11 + 5);
+        out->count = static_cast<uint32_t>(i * 29 + 7);
+      });
 
-    auto it = map64.find(200);
-    HWY_ASSERT_EQ(true, it != map64.end());
-    HWY_ASSERT_EQ(true, (it->second == Custom64(30, 40)));
-
-    const Custom64* val_ptr = map64.FindValue(-100);
-    HWY_ASSERT_EQ(true, val_ptr != nullptr);
-    HWY_ASSERT_EQ(true, (*val_ptr == Custom64(10, 20)));
-  }
+  // Also exercise emplace / emplace_hint with constructor leaving padding
+  // uninitialized.
+  hwy::BTreeMap<uint32_t, Padded32> m32;
+  auto [it1, ins1] = m32.emplace(10, uint16_t{42}, true);
+  HWY_ASSERT_EQ(true, ins1);
+  HWY_ASSERT_EQ(uint16_t{42}, it1->second.tag);
+  HWY_ASSERT_EQ(true, it1->second.ok);
+  auto it2 = m32.emplace_hint(it1, 20, uint16_t{99}, false);
+  HWY_ASSERT_EQ(uint16_t{99}, it2->second.tag);
+  HWY_ASSERT_EQ(false, it2->second.ok);
 }
 
 template <typename KeyT, typename ValueT, typename MakeValFunc>
@@ -197,26 +216,10 @@ void TestBatchOperationsForType(MakeValFunc make_val) {
   HWY_ASSERT_EQ(false, lookup_found[4]);
 }
 
-void TestBatchOperations() {
-  // Fundamental float (32-bit)
+void TestBatchOperations32() {
   TestBatchOperationsForType<uint32_t, float>(
       [](size_t i) { return static_cast<float>(i) * 1.5f; });
-  // Fundamental double (64-bit)
-  TestBatchOperationsForType<int64_t, double>(
-      [](size_t i) { return static_cast<double>(i) * 2.5; });
-  // Custom 32-bit struct
   TestBatchOperationsForType<uint32_t, Custom32>([](size_t i) {
-    return Custom32(static_cast<int>(i), static_cast<int>(i * 2));
-  });
-  // Custom 64-bit struct
-  TestBatchOperationsForType<int64_t, Custom64>([](size_t i) {
-    return Custom64(static_cast<int>(i), static_cast<int>(i * 3));
-  });
-  // Pointer and enum keys with custom structs
-  TestBatchOperationsForType<void*, Custom64>([](size_t i) {
-    return Custom64(static_cast<int>(i), static_cast<int>(i * 3));
-  });
-  TestBatchOperationsForType<ScopedSignedEnum64, Custom32>([](size_t i) {
     return Custom32(static_cast<int>(i), static_cast<int>(i * 2));
   });
 }
@@ -284,7 +287,7 @@ void TestMapSpecificSemantics() {
 
 template <typename KeyT, typename ValueT>
 void TestOneCombo() {
-  RunFullTestSuite<hwy::BTreeMap<KeyT, ValueT>, std::map<KeyT, ValueT>>();
+  RunFullTestSuite<hwy::BTreeMap<KeyT, ValueT>, std::map<KeyT, ValueT> >();
   TestMapSpecificSemantics<KeyT, ValueT>();
 }
 
@@ -310,22 +313,14 @@ void TestOneCombo() {
 
 DEFINE_MAP_KEY_TESTS(U32, uint32_t)
 DEFINE_MAP_KEY_TESTS(I32, int32_t)
-DEFINE_MAP_KEY_TESTS(U64, uint64_t)
-DEFINE_MAP_KEY_TESTS(I64, int64_t)
 
 #undef DEFINE_MAP_KEY_TESTS
 
-HWY_NOINLINE void TestBTreeMapPtrAndEnum() {
-  fprintf(stderr,
-          "Running Public API BTreeMap pointer and enum key tests...\n");
-  TestOneCombo<uint64_t*, uint64_t>();
-  TestOneCombo<const uint32_t*, double>();
-  TestOneCombo<void*, uint32_t>();
+HWY_NOINLINE void TestBTreeMapEnum32() {
+  fprintf(stderr, "Running Public API BTreeMap 32-bit enum key tests...\n");
   TestOneCombo<DefaultFullRangeEnum, int32_t>();
   TestOneCombo<UnscopedSignedEnum32, uint64_t>();
   TestOneCombo<ScopedUnsignedEnum32, float>();
-  TestOneCombo<ScopedSignedEnum64, double>();
-  TestOneCombo<ScopedUnsignedEnum64, uint64_t>();
 
   // Direct test on an unscoped enum with no explicit underlying type and a
   // negative enumerator.
@@ -345,16 +340,16 @@ HWY_NOINLINE void TestBTreeMapPtrAndEnum() {
   HWY_ASSERT_EQ(100, it->second);
 }
 
-HWY_NOINLINE void TestMapCustomValues() {
-  fprintf(stderr, "Running Custom32/Custom64 value type tests...\n");
-  TestCustomValues();
+HWY_NOINLINE void TestMapCustomValues32() {
+  fprintf(stderr, "Running Custom32 and padded value type tests...\n");
+  TestCustomValues32();
+  TestPaddedValues32();
 }
 
-HWY_NOINLINE void TestMapBatchOperations() {
+HWY_NOINLINE void TestMapBatchOperations32() {
   fprintf(stderr,
-          "Running batch operations tests (float, double, Custom32, "
-          "Custom64)...\n");
-  TestBatchOperations();
+          "Running 32-bit batch operations tests (float, Custom32)...\n");
+  TestBatchOperations32();
 }
 
 template <typename SignedKeyT, typename ValueT>
@@ -428,12 +423,12 @@ void VerifySignedMapBoundaries() {
   }
 }
 
-HWY_NOINLINE void TestMapSignedBoundaries() {
+HWY_NOINLINE void TestMapSignedBoundaries32() {
   VerifySignedMapBoundaries<int32_t, uint32_t>();
   VerifySignedMapBoundaries<int32_t, uint64_t>();
-  VerifySignedMapBoundaries<int64_t, uint32_t>();
-  VerifySignedMapBoundaries<int64_t, uint64_t>();
 }
+
+#endif  // (HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_EMU128) && !HWY_IDE
 
 }  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
@@ -443,27 +438,23 @@ HWY_AFTER_NAMESPACE();
 
 #if HWY_ONCE
 namespace hwy {
-namespace {
-HWY_BEFORE_TEST(BTreeMapPublicTest);
-#define EXPORT_MAP_KEY_TESTS(KeySuffix)                                    \
-  HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMap##KeySuffix##U32); \
-  HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMap##KeySuffix##I32); \
-  HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMap##KeySuffix##U64); \
-  HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMap##KeySuffix##I64); \
-  HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMap##KeySuffix##F32); \
-  HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMap##KeySuffix##F64)
+HWY_BEFORE_TEST(BTreeMap32PublicTest);
+#define EXPORT_MAP_KEY_TESTS(KeySuffix)                                      \
+  HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMap##KeySuffix##U32); \
+  HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMap##KeySuffix##I32); \
+  HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMap##KeySuffix##U64); \
+  HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMap##KeySuffix##I64); \
+  HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMap##KeySuffix##F32); \
+  HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMap##KeySuffix##F64)
 
 EXPORT_MAP_KEY_TESTS(U32);
 EXPORT_MAP_KEY_TESTS(I32);
-EXPORT_MAP_KEY_TESTS(U64);
-EXPORT_MAP_KEY_TESTS(I64);
 #undef EXPORT_MAP_KEY_TESTS
-HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestBTreeMapPtrAndEnum);
-HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestMapCustomValues);
-HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestMapBatchOperations);
-HWY_EXPORT_AND_TEST_P(BTreeMapPublicTest, TestMapSignedBoundaries);
+HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestBTreeMapEnum32);
+HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestMapCustomValues32);
+HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestMapBatchOperations32);
+HWY_EXPORT_AND_TEST_P(BTreeMap32PublicTest, TestMapSignedBoundaries32);
 HWY_AFTER_TEST();
-}  // namespace
 }  // namespace hwy
 HWY_TEST_MAIN();
 #endif  // HWY_ONCE

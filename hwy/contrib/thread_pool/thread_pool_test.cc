@@ -24,16 +24,27 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>  // timespec
 
 #include <atomic>
 #include <thread>  // NOLINT
 #include <vector>
 
 #include "hwy/base.h"  // PopCount
+#include "hwy/contrib/thread_pool/futex.h"
 #include "hwy/contrib/thread_pool/spin.h"
 #include "hwy/contrib/thread_pool/topology.h"
 #include "hwy/tests/hwy_gtest.h"
 #include "hwy/tests/test_util-inl.h"  // AdjustedReps
+
+#if HWY_OS_LINUX
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace hwy {
 namespace pool {
@@ -448,7 +459,7 @@ TEST(ThreadPoolTest, TestWaitMode) {
   RandomState rng;
   for (size_t i = 0; i < 100; ++i) {
     pool.SetWaitMode((Random32(&rng) & 1u) ? PoolWaitMode::kSpin
-                                    : PoolWaitMode::kBlock);
+                                           : PoolWaitMode::kBlock);
   }
 }
 
@@ -459,7 +470,7 @@ TEST(ThreadPoolTest, TestCounter) {
   ThreadPool pool(kNumThreads);
   for (PoolWaitMode mode : {PoolWaitMode::kSpin, PoolWaitMode::kBlock}) {
     pool.SetWaitMode(mode);
-    alignas(128) Counter counters[1+kNumThreads];
+    alignas(128) Counter counters[1 + kNumThreads];
 
     const uint64_t kNumTasks = kNumThreads * 19;
     pool.Run(0, kNumTasks,
@@ -477,6 +488,276 @@ TEST(ThreadPoolTest, TestCounter) {
     }
     HWY_ASSERT_EQ(expected, counters[0].counter.load());
   }
+}
+
+TEST(ThreadPoolTest, TestFutexWaitWakeAndSwap) {
+  if (!hwy::HaveThreadingSupport()) return;
+
+  // Timeout / already-changed / wake checks (both private and shared scopes).
+  for (FutexScope scope : {FutexScope::kPrivate, FutexScope::kShared}) {
+    std::atomic<uint32_t> word{7};
+    struct timespec short_wait = {0, 2000000};  // 2 ms
+    // Already-changed word returns immediately without blocking on all OSes.
+    HWY_ASSERT(FutexWaitOnce(word, 6, scope, nullptr) ==
+               FutexWaitStatus::kChanged);
+
+#if HWY_OS_LINUX
+    FutexWaitStatus st;
+    do {
+      st = FutexWaitOnce(word, 7, scope, &short_wait);
+    } while (st == FutexWaitStatus::kInterrupted);
+    HWY_ASSERT(st == FutexWaitStatus::kTimedOut);
+
+    // Invalid timeouts must report kError (not kUnsupported or kTimedOut).
+    struct timespec neg_sec = {-1, 0};
+    struct timespec bad_nsec = {0, 1000000000};
+    HWY_ASSERT(FutexWaitOnce(word, 7, scope, &neg_sec) ==
+               FutexWaitStatus::kError);
+    HWY_ASSERT(FutexWaitOnce(word, 7, scope, &bad_nsec) ==
+               FutexWaitStatus::kError);
+
+    // Non-positive wake counts must not wake threads.
+    HWY_ASSERT_EQ(0, FutexWake(word, scope, 0));
+    HWY_ASSERT_EQ(-EINVAL, FutexWake(word, scope, -1));
+
+    // Cross-thread wake.
+    std::atomic<uint32_t> ready{0};
+    std::thread waker([&]() {
+      NanoSleep(2000000);
+      ready.store(1, std::memory_order_release);
+      HWY_ASSERT(FutexWake(ready, scope, 1) >= 0);
+    });
+    struct timespec long_wait = {5, 0};
+    while (ready.load(std::memory_order_acquire) == 0) {
+      const FutexWaitStatus wst = FutexWaitOnce(ready, 0, scope, &long_wait);
+      HWY_ASSERT(wst == FutexWaitStatus::kChanged ||
+                 wst == FutexWaitStatus::kInterrupted);
+    }
+    waker.join();
+
+    // Absolute deadlines via FutexWaitUntilOnce (both monotonic and realtime).
+    for (FutexClock clk : {FutexClock::kMonotonic, FutexClock::kRealtime}) {
+      HWY_ASSERT(FutexWaitUntilOnce(word, 6, scope, nullptr, clk) ==
+                 FutexWaitStatus::kChanged);
+      struct timespec zero_abs = {0, 0};
+      HWY_ASSERT(FutexWaitUntilOnce(word, 7, scope, &zero_abs, clk) ==
+                 FutexWaitStatus::kTimedOut);
+      HWY_ASSERT(FutexWaitUntilOnce(word, 7, scope, &neg_sec, clk) ==
+                 FutexWaitStatus::kError);
+      HWY_ASSERT(FutexWaitUntilOnce(word, 7, scope, &bad_nsec, clk) ==
+                 FutexWaitStatus::kError);
+
+      struct timespec abs_short = {};
+      const clockid_t cid =
+          clk == FutexClock::kRealtime ? CLOCK_REALTIME : CLOCK_MONOTONIC;
+      HWY_ASSERT_EQ(0, clock_gettime(cid, &abs_short));
+      abs_short.tv_nsec += 2000000;  // +2 ms
+      if (abs_short.tv_nsec >= 1000000000) {
+        abs_short.tv_sec += 1;
+        abs_short.tv_nsec -= 1000000000;
+      }
+      do {
+        st = FutexWaitUntilOnce(word, 7, scope, &abs_short, clk);
+      } while (st == FutexWaitStatus::kInterrupted);
+      HWY_ASSERT(st == FutexWaitStatus::kTimedOut);
+
+      // Cross-thread wake with absolute deadline (and nullptr deadline).
+      std::atomic<uint32_t> abs_ready{0};
+      std::thread abs_waker([&]() {
+        NanoSleep(2000000);
+        abs_ready.store(1, std::memory_order_release);
+        HWY_ASSERT(FutexWake(abs_ready, scope, 1) >= 0);
+      });
+      struct timespec abs_long = {};
+      HWY_ASSERT_EQ(0, clock_gettime(cid, &abs_long));
+      abs_long.tv_sec += 5;
+      while (abs_ready.load(std::memory_order_acquire) == 0) {
+        const FutexWaitStatus wst =
+            FutexWaitUntilOnce(abs_ready, 0, scope, &abs_long, clk);
+        HWY_ASSERT(wst == FutexWaitStatus::kChanged ||
+                   wst == FutexWaitStatus::kInterrupted);
+      }
+      abs_waker.join();
+    }
+
+    // Inlined syscall fast path preserves caller errno on LP64 x86_64/AArch64.
+#if !HWY_IS_SANITIZER && (defined(__GNUC__) || defined(__clang__)) && \
+    !defined(__ILP32__) && (defined(__x86_64__) || defined(__aarch64__))
+    errno = EPIPE;
+    HWY_ASSERT(FutexWaitOnce(word, 7, scope, &neg_sec) ==
+               FutexWaitStatus::kError);
+    HWY_ASSERT_EQ(EPIPE, errno);
+    struct timespec past_abs = {0, 0};
+    HWY_ASSERT(FutexWaitUntilOnce(word, 7, scope, &past_abs) ==
+               FutexWaitStatus::kTimedOut);
+    HWY_ASSERT_EQ(EPIPE, errno);
+    HWY_ASSERT(FutexWake(word, scope, 1) >= 0);
+    HWY_ASSERT_EQ(EPIPE, errno);
+#endif
+#else
+    HWY_ASSERT(FutexWaitOnce(word, 7, scope, &short_wait) ==
+               FutexWaitStatus::kUnsupported);
+    HWY_ASSERT(FutexWaitUntilOnce(word, 7, scope, &short_wait) ==
+               FutexWaitStatus::kUnsupported);
+    HWY_ASSERT(FutexWake(word, scope, 1) < 0);
+#endif
+  }
+
+#if HWY_OS_LINUX
+  // Verify BlockUntilDifferent retries cleanly on EINTR (signal handler
+  // installed without SA_RESTART) instead of tripping HWY_DASSERT.
+  {
+    struct sigaction sa = {};
+    sa.sa_handler = [](int) {};
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;  // Intentionally omit SA_RESTART to induce EINTR.
+    struct sigaction prev_sa = {};
+    if (sigaction(SIGUSR1, &sa, &prev_sa) == 0) {
+      std::atomic<uint32_t> sig_word{0};
+      const pthread_t main_tid = pthread_self();
+      std::thread signaler([&]() {
+        NanoSleep(2000000);
+        (void)pthread_kill(main_tid, SIGUSR1);
+        NanoSleep(2000000);
+        sig_word.store(1, std::memory_order_release);
+        WakeAll(sig_word);
+      });
+      HWY_ASSERT_EQ(uint32_t{1}, BlockUntilDifferent(0, sig_word));
+      signaler.join();
+      (void)sigaction(SIGUSR1, &prev_sa, nullptr);
+    }
+  }
+#endif
+
+  // ProbeFutexSwap + FutexSwapOnce contract on both swap and non-swap kernels
+  // (and non-Linux OSes where ProbeFutexSwap returns false).
+  for (FutexScope scope : {FutexScope::kPrivate, FutexScope::kShared}) {
+    const bool have_swap = ProbeFutexSwap(scope);
+    std::atomic<uint32_t> a{0};
+    std::atomic<uint32_t> b{0};
+#if HWY_OS_LINUX
+    if (have_swap) {
+      HWY_ASSERT(FutexSwapOnce(a, 1, b, scope, nullptr) ==
+                 FutexWaitStatus::kChanged);
+      struct timespec short_wait = {0, 2000000};
+      FutexWaitStatus st;
+      do {
+        st = FutexSwapOnce(a, 0, b, scope, &short_wait);
+      } while (st == FutexWaitStatus::kInterrupted);
+      HWY_ASSERT(st == FutexWaitStatus::kTimedOut);
+      struct timespec bad_nsec = {0, 1000000000};
+      HWY_ASSERT(FutexSwapOnce(a, 0, b, scope, &bad_nsec) ==
+                 FutexWaitStatus::kError);
+    } else {
+      HWY_ASSERT(FutexSwapOnce(a, 1, b, scope, nullptr) ==
+                 FutexWaitStatus::kUnsupported);
+    }
+#else
+    HWY_ASSERT(!have_swap);
+    HWY_ASSERT(FutexSwapOnce(a, 1, b, scope, nullptr) ==
+               FutexWaitStatus::kUnsupported);
+#endif
+  }
+
+#if HWY_OS_LINUX
+  // Cross-process shared futex via MAP_SHARED | MAP_ANONYMOUS.
+  {
+    void* mem = mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    HWY_ASSERT(mem != MAP_FAILED);
+    auto* shared_words = reinterpret_cast<std::atomic<uint32_t>*>(mem);
+    shared_words[0].store(0, std::memory_order_relaxed);
+    shared_words[1].store(0, std::memory_order_relaxed);
+    const pid_t pid = fork();
+    HWY_ASSERT(pid >= 0);
+    if (pid == 0) {
+      struct timespec wait_ts = {5, 0};
+      while (shared_words[0].load(std::memory_order_acquire) == 0) {
+        const FutexWaitStatus st =
+            FutexWaitOnce(shared_words[0], 0, FutexScope::kShared, &wait_ts);
+        HWY_ASSERT(st == FutexWaitStatus::kChanged ||
+                   st == FutexWaitStatus::kInterrupted);
+      }
+      shared_words[1].store(42, std::memory_order_release);
+      HWY_ASSERT(FutexWake(shared_words[1], FutexScope::kShared, 1) >= 0);
+      _exit(0);
+    }
+    shared_words[0].store(1, std::memory_order_release);
+    HWY_ASSERT(FutexWake(shared_words[0], FutexScope::kShared, 1) >= 0);
+    struct timespec wait_ts = {5, 0};
+    while (shared_words[1].load(std::memory_order_acquire) == 0) {
+      const FutexWaitStatus st =
+          FutexWaitOnce(shared_words[1], 0, FutexScope::kShared, &wait_ts);
+      HWY_ASSERT(st == FutexWaitStatus::kChanged ||
+                 st == FutexWaitStatus::kInterrupted);
+    }
+    HWY_ASSERT_EQ(uint32_t{42},
+                  shared_words[1].load(std::memory_order_acquire));
+    int wstatus = 0;
+    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {
+    }
+    HWY_ASSERT(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    (void)munmap(mem, 4096);
+  }
+
+  // Cross-process shared FutexSwapOnce with wait_word on a PROT_READ mapping
+  // (verifies supporting kernels accept read-only wait_addr + read-write
+  // wake_addr).
+  if (ProbeFutexSwap(FutexScope::kShared)) {
+    void* host_mem = mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                          MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    void* db_mem = mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    HWY_ASSERT(host_mem != MAP_FAILED && db_mem != MAP_FAILED);
+    auto* submit = reinterpret_cast<std::atomic<uint32_t>*>(host_mem);
+    auto* doorbell = reinterpret_cast<std::atomic<uint32_t>*>(db_mem);
+    submit->store(0, std::memory_order_relaxed);
+    doorbell->store(0, std::memory_order_relaxed);
+    const pid_t pid = fork();
+    HWY_ASSERT(pid >= 0);
+    if (pid == 0) {
+      HWY_ASSERT(mprotect(host_mem, 4096, PROT_READ) == 0);
+      uint32_t seen = 0;
+      struct timespec wait_ts = {5, 0};
+      for (uint32_t round = 1; round <= 10; ++round) {
+        while (submit->load(std::memory_order_acquire) == seen) {
+          const FutexWaitStatus st =
+              FutexWaitOnce(*submit, seen, FutexScope::kShared, &wait_ts);
+          HWY_ASSERT(st == FutexWaitStatus::kChanged ||
+                     st == FutexWaitStatus::kInterrupted);
+        }
+        seen = submit->load(std::memory_order_acquire);
+        doorbell->store(seen, std::memory_order_release);
+        if (round < 10) {
+          const FutexWaitStatus st = FutexSwapOnce(
+              *submit, seen, *doorbell, FutexScope::kShared, &wait_ts);
+          HWY_ASSERT(st == FutexWaitStatus::kChanged ||
+                     st == FutexWaitStatus::kInterrupted);
+        } else {
+          HWY_ASSERT(FutexWake(*doorbell, FutexScope::kShared, 1) >= 0);
+        }
+      }
+      _exit(0);
+    }
+    struct timespec wait_ts = {5, 0};
+    for (uint32_t round = 1; round <= 10; ++round) {
+      const uint32_t db_before = doorbell->load(std::memory_order_relaxed);
+      submit->store(round, std::memory_order_release);
+      while (doorbell->load(std::memory_order_acquire) < round) {
+        const FutexWaitStatus st = FutexSwapOnce(*doorbell, db_before, *submit,
+                                                 FutexScope::kShared, &wait_ts);
+        HWY_ASSERT(st == FutexWaitStatus::kChanged ||
+                   st == FutexWaitStatus::kInterrupted);
+      }
+    }
+    int wstatus = 0;
+    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {
+    }
+    HWY_ASSERT(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    (void)munmap(host_mem, 4096);
+    (void)munmap(db_mem, 4096);
+  }
+#endif
 }
 
 }  // namespace

@@ -23,6 +23,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <type_traits>
+
 #include "hwy/aligned_allocator.h"
 #include "hwy/base.h"
 #include "hwy/status.h"
@@ -40,10 +42,12 @@ class IOBatch;
 
 // Non-owning view of `IOSpan`s that computes and caches the total byte count
 // once (avoiding repeated scans across `IOBatch`, `FileView`, and `File`).
-class IOSpans {
+class HWY_ATTR_VIEW IOSpans {
  public:
+  using absl_internal_is_view = std::true_type;
+
   IOSpans() = default;
-  IOSpans(Span<const IOSpan> spans)  // NOLINT
+  IOSpans(Span<const IOSpan> spans HWY_LIFETIME_BOUND)  // NOLINT
       : spans_(spans), total_bytes_(ComputeTotalBytes(spans)) {}
 
   Span<const IOSpan> Spans() const noexcept { return spans_; }
@@ -79,7 +83,7 @@ class IOSpans {
   // O(1) constructor when the caller already tracked the byte sum. Private so
   // external callers cannot violate `total_bytes_ == ComputeTotalBytes(spans)`
   // in builds without `HWY_DASSERT`.
-  IOSpans(Span<const IOSpan> spans, uint64_t total_bytes)
+  IOSpans(Span<const IOSpan> spans HWY_LIFETIME_BOUND, uint64_t total_bytes)
       : spans_(spans),
         total_bytes_(total_bytes <= Status::kMaxPayload ? total_bytes
                                                         : kInvalidBytes) {
@@ -127,7 +131,7 @@ class IOWorkerBuf {
   // retained allocation if `Capacity() < bytes` and returns a pointer to at
   // least `bytes` aligned bytes (or `nullptr` if `bytes == 0` when empty, or if
   // allocation fails).
-  uint8_t* Ensure(size_t bytes) {
+  uint8_t* Ensure(size_t bytes) HWY_LIFETIME_BOUND {
     if (buf_.size() < bytes) {
       buf_.reset();
       buf_ = AllocateAligned<uint8_t>(bytes);

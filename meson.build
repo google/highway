@@ -677,6 +677,7 @@ if tests_enabled
     hwy_test_files = files(
         'hwy/abort_test.cc',
         'hwy/aligned_allocator_test.cc',
+        'hwy/auto_tune_test.cc',
         'hwy/base_test.cc',
         'hwy/bit_set_test.cc',
         'hwy/highway_test.cc',
@@ -762,12 +763,6 @@ if tests_enabled
         )
     endif
 
-    if not contrib_enabled
-        hwy_test_files += files(
-            'hwy/auto_tune_test.cc',
-        )
-    endif
-
     test_exe_args = ['-DHWY_IS_TEST=1']
 
     test_exe_link_args = []
@@ -812,9 +807,6 @@ if tests_enabled
             fast_math_arg = cpp.get_argument_syntax() == 'msvc' ? '/fp:fast' : '-ffast-math'
             extra_defines += cpp.get_supported_arguments(fast_math_arg)
         endif
-        if exe_name == 'auto_tune_test'
-            extra_defines += '-DHWY_AUTOTUNE_STDSORT'
-        endif
 
         test_exe = executable(
             exe_name,
@@ -831,7 +823,6 @@ if tests_enabled
 
     if contrib_enabled
         hwy_contrib_test_files = files(
-            'hwy/auto_tune_test.cc',
             'hwy/contrib/base64/base64_test.cc',
             'hwy/contrib/algo/algo_bench.cc',
             'hwy/contrib/algo/copy_test.cc',

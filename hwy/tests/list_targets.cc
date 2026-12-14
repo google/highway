@@ -104,9 +104,10 @@ void PrintHave() {
           HWY_HAVE_SCALAR_F16_OPERATORS, HWY_HAVE_SCALAR_BF16_TYPE,
           HWY_HAVE_SCALAR_BF16_OPERATORS);
   fprintf(stderr,
-          "Registers:%d Native: fma:%d mask:%d dotBF16:%d interleaveWhole:%d\n",
-          HWY_REGISTERS, HWY_NATIVE_FMA, HWY_NATIVE_MASK, HWY_NATIVE_DOT_BF16,
-          HWY_NATIVE_INTERLEAVE_WHOLE);
+          "Registers:%d Native: fma:%d mask:%d aes:%d dotBF16:%d "
+          "interleaveWhole:%d\n",
+          HWY_REGISTERS, HWY_NATIVE_FMA, HWY_NATIVE_MASK, HWY_NATIVE_AES,
+          HWY_NATIVE_DOT_BF16, HWY_NATIVE_INTERLEAVE_WHOLE);
 }
 
 void PrintTargets(const char* msg, int64_t targets) {

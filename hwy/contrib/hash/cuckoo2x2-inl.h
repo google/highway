@@ -74,7 +74,7 @@ class Cuckoo2x2 {
   Cuckoo2x2(Cuckoo2x2&&) = default;
   Cuckoo2x2& operator=(Cuckoo2x2&&) = default;
 
-  const Cuckoo2x2Data& Data() const { return data_; }
+  const Cuckoo2x2Data& Data() const HWY_LIFETIME_BOUND { return data_; }
 
   // Scalar single-key lookup. The four independent comparisons execute in
   // parallel on modern CPUs; a SWAR HasZeroU16 approach was tried but is

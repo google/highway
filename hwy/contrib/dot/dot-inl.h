@@ -295,30 +295,54 @@ struct Dot {
       return sum0 + sum1;
     }
 
-    // See comment in the other Compute() overload. Unroll 2x, but we need
-    // twice as many sums for ReorderWidenMulAccumulate.
+    // See comment in the other Compute() overload. When HWY_NATIVE_DOT_BF16 is
+    // 1, ReorderWidenMulAccumulate leaves its second accumulator unused, so
+    // unroll 4x to keep 4 independent dependency chains (hiding 6-cycle
+    // vdpbf16ps latency on SPR). Otherwise unroll 2x because each call already
+    // updates 2 accumulators (4 chains total).
     V sum0 = Zero(df32);
     V sum1 = Zero(df32);
     V sum2 = Zero(df32);
     V sum3 = Zero(df32);
 
     // Main loop: unrolled
+#if HWY_NATIVE_DOT_BF16
+    V unused = Zero(df32);
+    for (; i + 4 * N <= num_elements; /* i += 4 * N */) {  // incr in loop
+      const Vec<D> a0 = LoadU(d, pa + i);
+      const Vec<D> b0 = LoadU(d, pb + i);
+      i += N;
+      sum0 = ReorderWidenMulAccumulate(df32, a0, b0, sum0, unused);
+      const Vec<D> a1 = LoadU(d, pa + i);
+      const Vec<D> b1 = LoadU(d, pb + i);
+      i += N;
+      sum1 = ReorderWidenMulAccumulate(df32, a1, b1, sum1, unused);
+      const Vec<D> a2 = LoadU(d, pa + i);
+      const Vec<D> b2 = LoadU(d, pb + i);
+      i += N;
+      sum2 = ReorderWidenMulAccumulate(df32, a2, b2, sum2, unused);
+      const Vec<D> a3 = LoadU(d, pa + i);
+      const Vec<D> b3 = LoadU(d, pb + i);
+      i += N;
+      sum3 = ReorderWidenMulAccumulate(df32, a3, b3, sum3, unused);
+    }
+#else
     for (; i + 2 * N <= num_elements; /* i += 2 * N */) {  // incr in loop
-      const auto a0 = LoadU(d, pa + i);
-      const auto b0 = LoadU(d, pb + i);
+      const Vec<D> a0 = LoadU(d, pa + i);
+      const Vec<D> b0 = LoadU(d, pb + i);
       i += N;
       sum0 = ReorderWidenMulAccumulate(df32, a0, b0, sum0, sum1);
-      const auto a1 = LoadU(d, pa + i);
-      const auto b1 = LoadU(d, pb + i);
+      const Vec<D> a1 = LoadU(d, pa + i);
+      const Vec<D> b1 = LoadU(d, pb + i);
       i += N;
       sum2 = ReorderWidenMulAccumulate(df32, a1, b1, sum2, sum3);
     }
+#endif  // HWY_NATIVE_DOT_BF16
 
-    // Possibly one more iteration of whole vectors
-    if (i + N <= num_elements) {
-      const auto a0 = LoadU(d, pa + i);
-      const auto b0 = LoadU(d, pb + i);
-      i += N;
+    // Up to 3 iterations of whole vectors (1 when !HWY_NATIVE_DOT_BF16).
+    for (; i + N <= num_elements; i += N) {
+      const Vec<D> a0 = LoadU(d, pa + i);
+      const Vec<D> b0 = LoadU(d, pb + i);
       sum0 = ReorderWidenMulAccumulate(df32, a0, b0, sum0, sum1);
     }
 

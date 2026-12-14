@@ -1002,9 +1002,9 @@ not a concern, these are equivalent to, and potentially more efficient than,
     b[i]` saturated to the minimum/maximum representable value, or `no[i]` if
     `m[i]` is false.
 *   `V`: `{u,i}{8,16}` \
-    <code>V **MaskedSatSubOr**(V no, M m, V a, V b)</code>: returns `a[i] +
-    b[i]` saturated to the minimum/maximum representable value, or `no[i]` if
-    `m[i]` is false.
+    <code>V **MaskedSatSubOr**(V no, M m, V a, V b)</code>: returns
+    `a[i] - b[i]` saturated to the minimum/maximum representable value, or
+    `no[i]` if `m[i]` is false.
 *   `V`: `{i,f}` \
     <code>V **MaskedAbsOr**(V no, M m, V a)</code>: returns the absolute value
     of `a[i]` where m is active and returns `no[i]` otherwise.
@@ -1457,6 +1457,13 @@ encoding depends on the platform).
     `LimitsMax<SignedFromSize<HWY_MIN(sizeof(size_t), sizeof(TFromD<D>))>>()`.
     Useful for implementing "masked" stores by loading `prev` followed by
     `IfThenElse(FirstN(d, N), what_to_store, prev)`.
+
+*   <code>M **AfterN**(D, size_t N)</code>: returns mask with all but the first
+    `N` lanes (those with index `>= N`) true. `N >= Lanes(D())` results in an
+    all-false mask. `N` must not exceed
+    `LimitsMax<SignedFromSize<HWY_MIN(sizeof(size_t), sizeof(TFromD<D>))>>()`.
+    Useful for skipping lanes already handled by a previous, overlapping vector
+    via `IfThenElseZero(AfterN(d, N), v)`. Equivalent to `Not(FirstN(d, N))`.
 
 *   <code>M **MaskFromVec**(V v)</code>: returns false in lane `i` if `v[i] ==
     0`, or true if `v[i]` has all bits set. The result is
@@ -2091,6 +2098,17 @@ All functions except `Stream` are defined in cache_control.h.
 
 *   <code>void **Pause**()</code>: when called inside a spin-loop, may reduce
     power consumption.
+
+### Compiler barriers
+
+*   <code>V **Opaque**(V v)</code>: returns `v`, but the compiler no longer
+    knows its value nor how it was computed, hence it cannot recompute `v`, e.g.
+    by re-reading the memory it was loaded from. This ensures that all uses of a
+    loaded vector see the same bytes even if another thread or process modifies
+    the memory concurrently (e.g. untrusted input in a shared memory mapping).
+    These guarantees only hold `#if HWY_HAVE_OPAQUE` (GCC or Clang, including
+    clang-cl, on x86, NEON, SVE, RVV or PPC targets), where `Opaque` is a free
+    empty `asm` statement; otherwise it is only `HWY_FENCE`.
 
 ### Type conversion
 
@@ -2911,6 +2929,17 @@ must first check `Lanes` before calling these ops:
     first/lowest the first in the upper half of A, then the first in the upper
     half of B, then the next highest from A, then the next highest from B, etc.
 
+*   <code>V **ConcatEvenBlocks**(D d, V hi, V lo)</code>: returns the even 16
+    byte blocks (`0, 2, ...`) of `lo` in the lower half, followed by the even 16
+    byte blocks (`0, 2, ...`) of `hi` in the upper half.
+
+*   <code>V **ConcatOddBlocks**(D d, V hi, V lo)</code>: returns the odd 16 byte
+    blocks (`1, 3, ...`) of `lo` in the lower half, followed by the odd 16 byte
+    blocks (`1, 3, ...`) of `hi` in the upper half.
+
+    `(ConcatEvenBlocks, ConcatOddBlocks)` is the inverse of
+    `(InterleaveLowerBlocks, InterleaveUpperBlocks)`.
+
 ### Reductions
 
 **Note**: Horizontal operations (across lanes of the same vector) such as
@@ -3147,6 +3176,10 @@ supported for the `HWY_SCALAR` target.
 *   `HWY_NATIVE_MASK` expands to 1 if the `Masked*` etc. ops use native (zero-
     or merge-)masking. If so, such masking is zero-cost, otherwise they
     typically involve an extra AND operation.
+
+*   `HWY_NATIVE_AES` expands to 1 if `AESRound` etc. and
+    `CLMulLower`/`CLMulUpper` use native crypto instructions rather than
+    emulation. In both cases, they are constant-time (data-independent).
 
 *   `HWY_NATIVE_DOT_BF16` expands to 1 if `ReorderWidenMulAccumulate` uses a
     native instruction rather than masking and f32 `MulAdd`.

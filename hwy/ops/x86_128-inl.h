@@ -917,7 +917,7 @@ HWY_INLINE Vec128<T, N> PopulationCountImpl(hwy::SizeTag<8> /* tag */,
 
 }  // namespace detail
 
-template <typename T, size_t N>
+template <typename T, size_t N, HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> PopulationCount(Vec128<T, N> v) {
   return detail::PopulationCountImpl(hwy::SizeTag<sizeof(T)>(), v);
 }
@@ -3716,109 +3716,199 @@ HWY_API VFromD<D> InterleaveLower(D /* tag */, VFromD<D> a, VFromD<D> b) {
 
 // ------------------------------ MaskedLoad
 
+namespace detail {
+
 #if HWY_TARGET <= HWY_AVX3
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_T_SIZE_D(D, 1)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const TFromD<D>* HWY_RESTRICT p) {
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_INLINE MFromD<D> FullActiveMask128(D /* tag */) {
+  return MFromD<D>::FromBits((1ull << HWY_MAX_LANES_D(D)) - 1);
+}
+
+// For partial vectors (< 16 bytes), zeroes inactive upper mask bits so masked
+// memory ops do not access out-of-bounds lanes.
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_INLINE MFromD<D> ActiveMask128(D d, MFromD<D> m) {
+  HWY_IF_CONSTEXPR(HWY_V_SIZE_D(D) < 16) {
+    return And(m, FullActiveMask128(d));
+  }
+  else {
+    (void)d;
+    return m;
+  }
+}
+
+// Workaround for GCC folding constant-mask AVX-512 masked loads into unmasked
+// full-width loads when only masked-in lanes are extracted (e.g. LoadN on
+// partial vectors or LowerHalf). Hiding the mask in a k-register prevents RTL
+// vec_select(vec_merge(mem, ...)) simplification while adding no instructions
+// for runtime masks.
+template <class M>
+HWY_INLINE M PreventGccMaskFold(M m) {
+#if HWY_COMPILER_GCC_ACTUAL
+  __asm__("" : "+k"(m.raw));
+#endif
+  return m;
+}
+
+#elif HWY_TARGET == HWY_AVX2
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_INLINE MFromD<D> FullActiveMask128(D d) {
+  const Full128<TFromD<D>> dfull;
+  return MFromD<D>{FirstN(dfull, MaxLanes(d)).raw};
+}
+
+// For partial vectors (< 16 bytes), zeroes inactive upper mask bits so masked
+// memory ops do not access out-of-bounds lanes.
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_INLINE MFromD<D> ActiveMask128(D d, MFromD<D> m) {
+  HWY_IF_CONSTEXPR(HWY_V_SIZE_D(D) < 16) {
+    const Full128<TFromD<D>> dfull;
+    const Mask128<TFromD<D>> mfull{m.raw};
+    return MFromD<D>{And(mfull, FirstN(dfull, MaxLanes(d))).raw};
+  }
+  else {
+    (void)d;
+    return m;
+  }
+}
+
+#endif  // HWY_TARGET <= HWY_AVX3 / HWY_AVX2
+
+}  // namespace detail
+
+#if HWY_TARGET <= HWY_AVX3
+
+namespace detail {
+
+template <class D, class M, HWY_IF_T_SIZE_D(D, 1)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, D /* tag */,
+                                      const TFromD<D>* HWY_RESTRICT p) {
   return VFromD<D>{_mm_maskz_loadu_epi8(m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_T_SIZE_D(D, 2)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d,
-                             const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_T_SIZE_D(D, 2)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, D d,
+                                      const TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;  // for float16_t
   return BitCast(d, VFromD<decltype(du)>{_mm_maskz_loadu_epi16(m.raw, p)});
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI32_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_UI32_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, D /* tag */,
+                                      const TFromD<D>* HWY_RESTRICT p) {
   return VFromD<D>{_mm_maskz_loadu_epi32(m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI64_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_UI64_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, D /* tag */,
+                                      const TFromD<D>* HWY_RESTRICT p) {
   return VFromD<D>{_mm_maskz_loadu_epi64(m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F32_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const float* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_F32_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, D /* tag */,
+                                      const float* HWY_RESTRICT p) {
   return VFromD<D>{_mm_maskz_loadu_ps(m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F64_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const double* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_F64_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, D /* tag */,
+                                      const double* HWY_RESTRICT p) {
   return VFromD<D>{_mm_maskz_loadu_pd(m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_T_SIZE_D(D, 1)>
-HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
-                               const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_T_SIZE_D(D, 1)>
+HWY_INLINE VFromD<D> NativeMaskedLoadOr(V v, M m, D /* tag */,
+                                        const TFromD<D>* HWY_RESTRICT p) {
   return VFromD<D>{_mm_mask_loadu_epi8(v.raw, m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_T_SIZE_D(D, 2)>
-HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D d,
-                               const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_T_SIZE_D(D, 2)>
+HWY_INLINE VFromD<D> NativeMaskedLoadOr(V v, M m, D d,
+                                        const TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;  // for float16_t
   return BitCast(d, VFromD<decltype(du)>{
                         _mm_mask_loadu_epi16(BitCast(du, v).raw, m.raw, p)});
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI32_D(D)>
-HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
-                               const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_UI32_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoadOr(V v, M m, D /* tag */,
+                                        const TFromD<D>* HWY_RESTRICT p) {
   return VFromD<D>{_mm_mask_loadu_epi32(v.raw, m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI64_D(D)>
-HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
-                               const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_UI64_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoadOr(V v, M m, D /* tag */,
+                                        const TFromD<D>* HWY_RESTRICT p) {
   return VFromD<D>{_mm_mask_loadu_epi64(v.raw, m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F32_D(D)>
-HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
-                               const float* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_F32_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoadOr(V v, M m, D /* tag */,
+                                        const float* HWY_RESTRICT p) {
   return VFromD<D>{_mm_mask_loadu_ps(v.raw, m.raw, p)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F64_D(D)>
-HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
-                               const double* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_F64_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoadOr(V v, M m, D /* tag */,
+                                        const double* HWY_RESTRICT p) {
   return VFromD<D>{_mm_mask_loadu_pd(v.raw, m.raw, p)};
+}
+
+}  // namespace detail
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d,
+                             const TFromD<D>* HWY_RESTRICT p) {
+  return detail::NativeMaskedLoad(
+      detail::PreventGccMaskFold(detail::ActiveMask128(d, m)), d, p);
+}
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D d,
+                               const TFromD<D>* HWY_RESTRICT p) {
+  return detail::NativeMaskedLoadOr(
+      v, detail::PreventGccMaskFold(detail::ActiveMask128(d, m)), d, p);
 }
 
 #elif HWY_TARGET == HWY_AVX2
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI32_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const TFromD<D>* HWY_RESTRICT p) {
+namespace detail {
+
+template <class D, class M, HWY_IF_UI32_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, const TFromD<D>* HWY_RESTRICT p) {
   auto p_p = reinterpret_cast<const int*>(p);  // NOLINT
   return VFromD<D>{_mm_maskload_epi32(p_p, m.raw)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI64_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
-                             const TFromD<D>* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_UI64_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, const TFromD<D>* HWY_RESTRICT p) {
   auto p_p = reinterpret_cast<const long long*>(p);  // NOLINT
   return VFromD<D>{_mm_maskload_epi64(p_p, m.raw)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F32_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d, const float* HWY_RESTRICT p) {
-  const RebindToSigned<decltype(d)> di;
-  return VFromD<D>{_mm_maskload_ps(p, BitCast(di, VecFromMask(d, m)).raw)};
+template <class D, class M, HWY_IF_F32_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, const float* HWY_RESTRICT p) {
+  return VFromD<D>{_mm_maskload_ps(p, m.raw)};
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F64_D(D)>
-HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d, const double* HWY_RESTRICT p) {
+template <class D, class M, HWY_IF_F64_D(D)>
+HWY_INLINE VFromD<D> NativeMaskedLoad(M m, const double* HWY_RESTRICT p) {
+  return VFromD<D>{_mm_maskload_pd(p, m.raw)};
+}
+
+}  // namespace detail
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16),
+          HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8))>
+HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d,
+                             const TFromD<D>* HWY_RESTRICT p) {
   const RebindToSigned<decltype(d)> di;
-  return VFromD<D>{_mm_maskload_pd(p, BitCast(di, VecFromMask(d, m)).raw)};
+  m = detail::ActiveMask128(d, m);
+  // Float/double require, and unsigned ints tolerate, signed int masks.
+  return detail::NativeMaskedLoad<D>(RebindMask(di, m), p);
 }
 
 // There is no maskload_epi8/16, so blend instead.
@@ -3871,6 +3961,7 @@ HWY_API VFromD<D> LoadN(D d, const TFromD<D>* HWY_RESTRICT p,
                         size_t num_lanes) {
   const FixedTag<TFromD<D>, HWY_MAX(HWY_MAX_LANES_D(D), 16 / sizeof(TFromD<D>))>
       d_full;
+  num_lanes = HWY_MIN(num_lanes, HWY_MAX_LANES_D(D));
   return ResizeBitCast(d, MaskedLoad(FirstN(d_full, num_lanes), d_full, p));
 }
 
@@ -3882,6 +3973,7 @@ HWY_API VFromD<D> LoadNOr(VFromD<D> no, D d, const TFromD<D>* HWY_RESTRICT p,
                           size_t num_lanes) {
   const FixedTag<TFromD<D>, HWY_MAX(HWY_MAX_LANES_D(D), 16 / sizeof(TFromD<D>))>
       d_full;
+  num_lanes = HWY_MIN(num_lanes, HWY_MAX_LANES_D(D));
   return ResizeBitCast(d, MaskedLoadOr(ResizeBitCast(d_full, no),
                                        FirstN(d_full, num_lanes), d_full, p));
 }
@@ -4061,9 +4153,9 @@ HWY_API VFromD<D> LoadN(D d, const TFromD<D>* HWY_RESTRICT p, size_t N) {
   const FixedTag<TFromD<D>, HWY_MAX(HWY_MAX_LANES_D(D), 16 / sizeof(TFromD<D>))>
       d_full;
 
-  const VFromD<D> load_mask =
-      ResizeBitCast(d, VecFromMask(d_full, FirstN(d_full, N)));
   const size_t num_lanes = HWY_MIN(N, HWY_MAX_LANES_D(D));
+  const VFromD<D> load_mask =
+      ResizeBitCast(d, VecFromMask(d_full, FirstN(d_full, num_lanes)));
   const VFromD<D> v_trailing =
       detail::AVX2UIF8Or16LoadTrailingN(load_mask, d, p, num_lanes);
 
@@ -4084,9 +4176,9 @@ HWY_API VFromD<D> LoadNOr(VFromD<D> no, D d, const TFromD<D>* HWY_RESTRICT p,
   const FixedTag<TFromD<D>, HWY_MAX(HWY_MAX_LANES_D(D), 16 / sizeof(TFromD<D>))>
       d_full;
 
-  const VFromD<D> load_mask =
-      ResizeBitCast(d, VecFromMask(d_full, FirstN(d_full, N)));
   const size_t num_lanes = HWY_MIN(N, HWY_MAX_LANES_D(D));
+  const VFromD<D> load_mask =
+      ResizeBitCast(d, VecFromMask(d_full, FirstN(d_full, num_lanes)));
   const VFromD<D> v_trailing =
       detail::AVX2UIF8Or16LoadTrailingNOr(no, load_mask, d, p, num_lanes);
 
@@ -4130,41 +4222,53 @@ HWY_API void ScalarMaskedStore(VFromD<D> v, MFromD<D> m, D d,
 
 #if HWY_TARGET <= HWY_AVX3
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_T_SIZE_D(D, 1)>
-HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D /* tag */,
-                          TFromD<D>* HWY_RESTRICT p) {
+namespace detail {
+
+template <class D, class V, class M, HWY_IF_T_SIZE_D(D, 1)>
+HWY_INLINE void NativeBlendedStore(V v, M m, D /* tag */,
+                                   TFromD<D>* HWY_RESTRICT p) {
   _mm_mask_storeu_epi8(p, m.raw, v.raw);
 }
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_T_SIZE_D(D, 2)>
-HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D d,
-                          TFromD<D>* HWY_RESTRICT p) {
+
+template <class D, class V, class M, HWY_IF_T_SIZE_D(D, 2)>
+HWY_INLINE void NativeBlendedStore(V v, M m, D d, TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;  // for float16_t
   _mm_mask_storeu_epi16(reinterpret_cast<uint16_t*>(p), RebindMask(du, m).raw,
                         BitCast(du, v).raw);
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI32_D(D)>
-HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D /* tag */,
-                          TFromD<D>* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_UI32_D(D)>
+HWY_INLINE void NativeBlendedStore(V v, M m, D /* tag */,
+                                   TFromD<D>* HWY_RESTRICT p) {
   auto pi = reinterpret_cast<int*>(p);  // NOLINT
   _mm_mask_storeu_epi32(pi, m.raw, v.raw);
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_UI64_D(D)>
-HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D /* tag */,
-                          TFromD<D>* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_UI64_D(D)>
+HWY_INLINE void NativeBlendedStore(V v, M m, D /* tag */,
+                                   TFromD<D>* HWY_RESTRICT p) {
   auto pi = reinterpret_cast<long long*>(p);  // NOLINT
   _mm_mask_storeu_epi64(pi, m.raw, v.raw);
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F32_D(D)>
-HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D, float* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_F32_D(D)>
+HWY_INLINE void NativeBlendedStore(V v, M m, D /* tag */,
+                                   float* HWY_RESTRICT p) {
   _mm_mask_storeu_ps(p, m.raw, v.raw);
 }
 
-template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_F64_D(D)>
-HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D, double* HWY_RESTRICT p) {
+template <class D, class V, class M, HWY_IF_F64_D(D)>
+HWY_INLINE void NativeBlendedStore(V v, M m, D /* tag */,
+                                   double* HWY_RESTRICT p) {
   _mm_mask_storeu_pd(p, m.raw, v.raw);
+}
+
+}  // namespace detail
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D d,
+                          TFromD<D>* HWY_RESTRICT p) {
+  detail::NativeBlendedStore(v, detail::ActiveMask128(d, m), d, p);
 }
 
 #elif HWY_TARGET == HWY_AVX2
@@ -4207,13 +4311,7 @@ template <class D, HWY_IF_V_SIZE_LE_D(D, 16),
 HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D d,
                           TFromD<D>* HWY_RESTRICT p) {
   const RebindToSigned<decltype(d)> di;
-  // For partial vectors, avoid writing other lanes by zeroing their mask.
-  if (d.MaxBytes() < 16) {
-    const Full128<TFromD<D>> dfull;
-    const Mask128<TFromD<D>> mfull{m.raw};
-    m = MFromD<D>{And(mfull, FirstN(dfull, MaxLanes(d))).raw};
-  }
-
+  m = detail::ActiveMask128(d, m);
   // Float/double require, and unsigned ints tolerate, signed int masks.
   detail::NativeBlendedStore<D>(v, RebindMask(di, m), p);
 }
@@ -6154,10 +6252,11 @@ HWY_API Vec128<T, N> MaskedSatSubOr(Vec128<T, N> no, Mask128<T, N> m,
 
 // ------------------------------ MaskedAbsOr
 
-#ifdef HWY_NATIVE_MASKED_ABS
-#undef HWY_NATIVE_MASKED_ABS
+// Integer only; generic_ops-inl.h provides float via MaskedAnd[Or].
+#ifdef HWY_NATIVE_MASKED_ABS_INT
+#undef HWY_NATIVE_MASKED_ABS_INT
 #else
-#define HWY_NATIVE_MASKED_ABS
+#define HWY_NATIVE_MASKED_ABS_INT
 #endif
 
 template <typename T, size_t N, HWY_IF_I8(T)>
@@ -8097,34 +8196,26 @@ HWY_INLINE void NativeScatter128(VFromD<D> v, D d, double* HWY_RESTRICT base,
 }
 
 template <int kScale, class D, class VI, HWY_IF_UI32_D(D)>
-HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D d,
+HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D /* d */,
                                        TFromD<D>* HWY_RESTRICT base, VI index) {
-  // For partial vectors, ensure upper mask lanes are zero to prevent faults.
-  if (!detail::IsFull(d)) m = And(m, FirstN(d, Lanes(d)));
   _mm_mask_i32scatter_epi32(base, m.raw, index.raw, v.raw, kScale);
 }
 
 template <int kScale, class D, class VI, HWY_IF_UI64_D(D)>
-HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D d,
+HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D /* d */,
                                        TFromD<D>* HWY_RESTRICT base, VI index) {
-  // For partial vectors, ensure upper mask lanes are zero to prevent faults.
-  if (!detail::IsFull(d)) m = And(m, FirstN(d, Lanes(d)));
   _mm_mask_i64scatter_epi64(base, m.raw, index.raw, v.raw, kScale);
 }
 
 template <int kScale, class D, class VI, HWY_IF_F32_D(D)>
-HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D d,
+HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D /* d */,
                                        float* HWY_RESTRICT base, VI index) {
-  // For partial vectors, ensure upper mask lanes are zero to prevent faults.
-  if (!detail::IsFull(d)) m = And(m, FirstN(d, Lanes(d)));
   _mm_mask_i32scatter_ps(base, m.raw, index.raw, v.raw, kScale);
 }
 
 template <int kScale, class D, class VI, HWY_IF_F64_D(D)>
-HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D d,
+HWY_INLINE void NativeMaskedScatter128(VFromD<D> v, MFromD<D> m, D /* d */,
                                        double* HWY_RESTRICT base, VI index) {
-  // For partial vectors, ensure upper mask lanes are zero to prevent faults.
-  if (!detail::IsFull(d)) m = And(m, FirstN(d, Lanes(d)));
   _mm_mask_i64scatter_pd(base, m.raw, index.raw, v.raw, kScale);
 }
 
@@ -8144,8 +8235,8 @@ template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
 HWY_API void MaskedScatterIndex(VFromD<D> v, MFromD<D> m, D d,
                                 TFromD<D>* HWY_RESTRICT base,
                                 VFromD<RebindToSigned<D>> index) {
-  return detail::NativeMaskedScatter128<sizeof(TFromD<D>)>(v, m, d, base,
-                                                           index);
+  return detail::NativeMaskedScatter128<sizeof(TFromD<D>)>(
+      v, detail::ActiveMask128(d, m), d, base, index);
 }
 
 #endif  // HWY_TARGET <= HWY_AVX3
@@ -8278,25 +8369,37 @@ HWY_INLINE Vec128<T, N> NativeGather128(const T* HWY_RESTRICT base,
 }  // namespace detail
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
-HWY_API VFromD<D> GatherOffset(D /*d*/, const TFromD<D>* HWY_RESTRICT base,
+HWY_API VFromD<D> GatherOffset(D d, const TFromD<D>* HWY_RESTRICT base,
                                VFromD<RebindToSigned<D>> offsets) {
-  return detail::NativeGather128<1>(base, offsets);
+  HWY_IF_CONSTEXPR(HWY_V_SIZE_D(D) < 16) {
+    return detail::NativeMaskedGatherOr128<1>(
+        Zero(d), detail::FullActiveMask128(d), base, offsets);
+  }
+  else {
+    (void)d;
+    return detail::NativeGather128<1>(base, offsets);
+  }
 }
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), typename T = TFromD<D>>
-HWY_API VFromD<D> GatherIndex(D /*d*/, const T* HWY_RESTRICT base,
+HWY_API VFromD<D> GatherIndex(D d, const T* HWY_RESTRICT base,
                               VFromD<RebindToSigned<D>> indices) {
-  return detail::NativeGather128<sizeof(T)>(base, indices);
+  HWY_IF_CONSTEXPR(HWY_V_SIZE_D(D) < 16) {
+    return detail::NativeMaskedGatherOr128<sizeof(T)>(
+        Zero(d), detail::FullActiveMask128(d), base, indices);
+  }
+  else {
+    (void)d;
+    return detail::NativeGather128<sizeof(T)>(base, indices);
+  }
 }
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), typename T = TFromD<D>>
 HWY_API VFromD<D> MaskedGatherIndexOr(VFromD<D> no, MFromD<D> m, D d,
                                       const T* HWY_RESTRICT base,
                                       VFromD<RebindToSigned<D>> indices) {
-  // For partial vectors, ensure upper mask lanes are zero to prevent faults.
-  if (!detail::IsFull(d)) m = And(m, FirstN(d, Lanes(d)));
-
-  return detail::NativeMaskedGatherOr128<sizeof(T)>(no, m, base, indices);
+  return detail::NativeMaskedGatherOr128<sizeof(T)>(
+      no, detail::ActiveMask128(d, m), base, indices);
 }
 
 // Generic for all vector lengths. Note that there is no zero-masked
@@ -12271,6 +12374,35 @@ HWY_API VFromD<DU32> SumOfMulQuadAccumulate(
 }
 #endif  // HWY_X86_HAVE_AVX10_2_OPS
 
+#elif HWY_TARGET <= HWY_SSSE3
+
+#ifdef HWY_NATIVE_I8_I8_SUMOFMULQUADACCUMULATE
+#undef HWY_NATIVE_I8_I8_SUMOFMULQUADACCUMULATE
+#else
+#define HWY_NATIVE_I8_I8_SUMOFMULQUADACCUMULATE
+#endif
+
+// Generic for all vector lengths. Without VNNI, pmaddubsw still multiplies
+// bytes directly, but requires one unsigned operand: split a into its low seven
+// bits and its sign bit (a = lo - hi, both valid as unsigned bytes). The pair
+// sums of a*b can reach 32768 and overflow int16_t, whereas those of -(a*b)
+// cannot, hence compute hi*b - lo*b and negate while widening.
+template <class DI32, HWY_IF_I32_D(DI32)>
+HWY_API VFromD<DI32> SumOfMulQuadAccumulate(DI32 di32,
+                                            VFromD<Repartition<int8_t, DI32>> a,
+                                            VFromD<Repartition<int8_t, DI32>> b,
+                                            VFromD<DI32> sum) {
+  const Repartition<int16_t, decltype(di32)> di16;
+  const Repartition<uint8_t, decltype(di32)> du8;
+
+  const auto a_u = BitCast(du8, a);
+  const auto sign = SignBit(du8);
+  const auto hi = SatWidenMulPairwiseAdd(di16, And(a_u, sign), b);
+  const auto lo = SatWidenMulPairwiseAdd(di16, AndNot(sign, a_u), b);
+  return Add(sum,
+             WidenMulPairwiseAdd(di32, Sub(hi, lo), Set(di16, int16_t{-1})));
+}
+
 #endif  // HWY_TARGET <= HWY_AVX3_DL
 
 // ------------------------------ Demotions (full -> part w/ narrow lanes)
@@ -14742,14 +14874,7 @@ HWY_API Mask128<double, N> IsFinite(const Vec128<double, N> v) {
 
 // ================================================== CRYPTO
 
-#if !defined(HWY_DISABLE_PCLMUL_AES) && HWY_TARGET <= HWY_SSE4
-
-// Per-target flag to prevent generic_ops-inl.h from defining AESRound.
-#ifdef HWY_NATIVE_AES
-#undef HWY_NATIVE_AES
-#else
-#define HWY_NATIVE_AES
-#endif
+#if HWY_NATIVE_AES
 
 HWY_API Vec128<uint8_t> AESRound(Vec128<uint8_t> state,
                                  Vec128<uint8_t> round_key) {
@@ -14792,7 +14917,7 @@ HWY_API Vec128<uint64_t, N> CLMulUpper(Vec128<uint64_t, N> a,
   return Vec128<uint64_t, N>{_mm_clmulepi64_si128(a.raw, b.raw, 0x11)};
 }
 
-#endif  // !defined(HWY_DISABLE_PCLMUL_AES) && HWY_TARGET <= HWY_SSE4
+#endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
 
@@ -15364,7 +15489,8 @@ HWY_API VFromD<D> LoadExpand(MFromD<D> mask, D d,
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
   const TU* HWY_RESTRICT pu = reinterpret_cast<const TU*>(unaligned);
-  const MFromD<decltype(du)> mu = RebindMask(du, mask);
+  const MFromD<decltype(du)> mu =
+      detail::ActiveMask128(du, RebindMask(du, mask));
   return BitCast(d, detail::NativeLoadExpand(mu, du, pu));
 #else
   return Expand(LoadU(d, unaligned), mask);
@@ -15379,7 +15505,8 @@ HWY_API VFromD<D> LoadExpand(MFromD<D> mask, D d,
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
   const TU* HWY_RESTRICT pu = reinterpret_cast<const TU*>(unaligned);
-  const MFromD<decltype(du)> mu = RebindMask(du, mask);
+  const MFromD<decltype(du)> mu =
+      detail::ActiveMask128(du, RebindMask(du, mask));
   return BitCast(d, detail::NativeLoadExpand(mu, du, pu));
 #else
   return Expand(LoadU(d, unaligned), mask);
@@ -15402,7 +15529,8 @@ HWY_API VFromD<D> MaskedLoadExpandOr(VFromD<D> no, MFromD<D> mask, D d,
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
   const TU* HWY_RESTRICT pu = reinterpret_cast<const TU*>(unaligned);
-  const MFromD<decltype(du)> mu = RebindMask(du, mask);
+  const MFromD<decltype(du)> mu =
+      detail::ActiveMask128(du, RebindMask(du, mask));
   return BitCast(d,
                  detail::NativeMaskedLoadExpandOr(BitCast(du, no), mu, du, pu));
 #else
@@ -15418,7 +15546,8 @@ HWY_API VFromD<D> MaskedLoadExpandOr(VFromD<D> no, MFromD<D> mask, D d,
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
   const TU* HWY_RESTRICT pu = reinterpret_cast<const TU*>(unaligned);
-  const MFromD<decltype(du)> mu = RebindMask(du, mask);
+  const MFromD<decltype(du)> mu =
+      detail::ActiveMask128(du, RebindMask(du, mask));
   return BitCast(d,
                  detail::NativeMaskedLoadExpandOr(BitCast(du, no), mu, du, pu));
 #else
@@ -15631,16 +15760,16 @@ HWY_API VFromD<D> SumOfLanes(D d, VFromD<D> v) {
 }
 
 #if HWY_TARGET <= HWY_SSE4
-// We provide specializations of u8x8, u8x16, i8x16, u16x8, and i16x8, so
-// exclude those.
+// We provide specializations of u8x8, u16x8, i16x8, and u8 and i8 vectors of
+// 16 or more bytes, so exclude those.
 #undef HWY_IF_MINMAX_OF_LANES_D
-#define HWY_IF_MINMAX_OF_LANES_D(D)                                        \
-  HWY_IF_LANES_GT_D(D, 1),                                                 \
-      hwy::EnableIf<(!hwy::IsSame<TFromD<D>, uint8_t>() ||                 \
-                     ((HWY_V_SIZE_D(D) < 8) || (HWY_V_SIZE_D(D) > 16))) && \
-                    ((!hwy::IsSame<TFromD<D>, uint16_t>() &&               \
-                      !hwy::IsSameEither<TFromD<D>, int8_t, int16_t>()) || \
-                     (HWY_V_SIZE_D(D) != 16))>* = nullptr
+#define HWY_IF_MINMAX_OF_LANES_D(D)                                      \
+  HWY_IF_LANES_GT_D(D, 1),                                               \
+      hwy::EnableIf<                                                     \
+          (!hwy::IsSame<TFromD<D>, uint8_t>() || HWY_V_SIZE_D(D) < 8) && \
+          (!hwy::IsSame<TFromD<D>, int8_t>() || HWY_V_SIZE_D(D) < 16) && \
+          (!hwy::IsSameEither<TFromD<D>, uint16_t, int16_t>() ||         \
+           HWY_V_SIZE_D(D) != 16)>* = nullptr
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U16_D(D)>
 HWY_API Vec128<uint16_t> MinOfLanes(D /* tag */, Vec128<uint16_t> v) {

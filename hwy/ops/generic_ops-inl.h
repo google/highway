@@ -190,6 +190,35 @@ HWY_API Vec<D> Inf(D d) {
   return Set(d, ScalarInf<TFromD<D>>());
 }
 
+// ------------------------------ Opaque
+
+// Returns `v`, but the compiler no longer knows its value nor how it was
+// computed: it must keep (or spill) the register rather than recompute it,
+// e.g. by re-reading the memory it was loaded from, which another thread or
+// process may modify concurrently (as with untrusted inputs in shared memory
+// mappings). Also prevents constant-folding `v` into later computations.
+// These guarantees only hold #if HWY_HAVE_OPAQUE, in which case this is free;
+// otherwise, it is only a compiler fence (HWY_FENCE), which may be empty.
+template <class V>
+HWY_API V Opaque(V v) {
+#if HWY_HAVE_OPAQUE
+#if HWY_TARGET_IS_SVE
+  __asm__ __volatile__("" : "+w"(v));  // Sizeless vector type.
+#elif HWY_TARGET == HWY_RVV
+  __asm__ __volatile__("" : "+vr"(v));  // Sizeless vector type.
+#elif HWY_TARGET_IS_NEON
+  __asm__ __volatile__("" : "+w"(v.raw));
+#elif HWY_TARGET_IS_PPC
+  __asm__ __volatile__("" : "+wa"(v.raw));  // Any VSX register.
+#else  // x86
+  __asm__ __volatile__("" : "+v"(v.raw));  // Any XMM/YMM/ZMM register.
+#endif
+#else
+  HWY_FENCE;
+#endif
+  return v;
+}
+
 // ------------------------------ MaskedSetOr/MaskedSet
 
 template <class V, typename T = TFromV<V>, typename D = DFromV<V>,
@@ -354,6 +383,17 @@ HWY_API Mask<D> SetMask(D d, bool val) {
 
 #endif  // HWY_NATIVE_SET_MASK
 
+// ------------------------------ AfterN
+
+template <class D>
+HWY_API Mask<D> AfterN(D d, size_t n) {
+#if HWY_TARGET_IS_SVE
+  return AndNot(FirstN(d, n), SetMask(d, true));
+#else
+  return Not(FirstN(d, n));
+#endif
+}
+
 // ------------------------------ IfNegativeThenElseZero
 #if (defined(HWY_NATIVE_IF_NEG_THEN_ELSE_ZERO) == defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_IF_NEG_THEN_ELSE_ZERO
@@ -461,12 +501,8 @@ HWY_API Mask<DTo> DemoteMaskTo(DTo d_to, DFrom d_from, Mask<DFrom> m) {
 #endif  // HWY_NATIVE_DEMOTE_MASK_TO
 
 // ------------------------------ InsertIntoUpper
-#if (defined(HWY_NATIVE_LOAD_HIGHER) == defined(HWY_TARGET_TOGGLE))
-#ifdef HWY_NATIVE_LOAD_HIGHER
-#undef HWY_NATIVE_LOAD_HIGHER
-#else
-#define HWY_NATIVE_LOAD_HIGHER
-#endif
+
+// No specialization exists. Deprecated, clang is able to fuse Combine.
 template <class D, typename T, class V = VFromD<D>(), HWY_IF_LANES_GT_D(D, 1),
           HWY_IF_POW2_GT_D(D, -3)>
 HWY_API V InsertIntoUpper(D d, T* p, V a) {
@@ -474,7 +510,6 @@ HWY_API V InsertIntoUpper(D d, T* p, V a) {
   const VFromD<decltype(dh)> b = LoadU(dh, p);
   return Combine(d, b, LowerHalf(a));
 }
-#endif  // HWY_NATIVE_LOAD_HIGHER
 
 // ------------------------------ CombineMasks
 
@@ -1160,11 +1195,12 @@ HWY_API V SaturatedAbs(V v) {
 
 // ------------------------------ MaskedAbsOr
 
-#if (defined(HWY_NATIVE_MASKED_ABS) == defined(HWY_TARGET_TOGGLE))
-#ifdef HWY_NATIVE_MASKED_ABS
-#undef HWY_NATIVE_MASKED_ABS
+// Integer only; see also the float overloads after MaskedAndOr.
+#if (defined(HWY_NATIVE_MASKED_ABS_INT) == defined(HWY_TARGET_TOGGLE))
+#ifdef HWY_NATIVE_MASKED_ABS_INT
+#undef HWY_NATIVE_MASKED_ABS_INT
 #else
-#define HWY_NATIVE_MASKED_ABS
+#define HWY_NATIVE_MASKED_ABS_INT
 #endif
 
 template <class V, HWY_IF_SIGNED_V(V), class M>
@@ -1177,7 +1213,7 @@ template <class V, HWY_IF_SIGNED_V(V), class M>
 HWY_API V MaskedAbs(M m, V v) {
   return IfThenElseZero(m, Abs(v));
 }
-#endif  // HWY_NATIVE_MASKED_ABS
+#endif  // HWY_NATIVE_MASKED_ABS_INT
 
 // ------------------------------ Reductions
 
@@ -1759,7 +1795,7 @@ HWY_API V GetMantissa0p75_1p5(V v) {
 #endif  // HWY_NATIVE_GET_MANTISSA_TOGGLE
 // ------------------------------ LoadInterleaved2
 
-#if HWY_IDE || \
+#if (HWY_IDE && HWY_TARGET != HWY_SCALAR) || \
     (defined(HWY_NATIVE_LOAD_STORE_INTERLEAVED) == defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_LOAD_STORE_INTERLEAVED
 #undef HWY_NATIVE_LOAD_STORE_INTERLEAVED
@@ -2664,8 +2700,9 @@ HWY_API V PairwiseSub(D d, V a, V b) {
 // generic implementations. The toggle must be flipped exactly once per target,
 // including those that do not define HWY_GENERIC_IF_EMULATED_D (such as
 // HWY_SCALAR), otherwise it would be out of sync for subsequent targets.
-#if HWY_IDE || (defined(HWY_NATIVE_LOAD_STORE_SPECIAL_FLOAT_INTERLEAVED) == \
-                defined(HWY_TARGET_TOGGLE))
+#if (HWY_IDE && HWY_TARGET != HWY_SCALAR) || \
+    (defined(HWY_NATIVE_LOAD_STORE_SPECIAL_FLOAT_INTERLEAVED) == \
+     defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_LOAD_STORE_SPECIAL_FLOAT_INTERLEAVED
 #undef HWY_NATIVE_LOAD_STORE_SPECIAL_FLOAT_INTERLEAVED
 #else
@@ -4524,15 +4561,7 @@ HWY_INLINE V InvSubBytes(V state) {
 
 #endif  // HWY_TARGET != HWY_SCALAR
 
-#if (defined(HWY_NATIVE_AES) == defined(HWY_TARGET_TOGGLE))
-#ifdef HWY_NATIVE_AES
-#undef HWY_NATIVE_AES
-#else
-#define HWY_NATIVE_AES
-#endif
-
-// (Must come after HWY_TARGET_TOGGLE, else we don't reset it for scalar)
-#if HWY_TARGET != HWY_SCALAR || HWY_IDE
+#if !HWY_NATIVE_AES && (HWY_TARGET != HWY_SCALAR || HWY_IDE)
 
 namespace detail {
 
@@ -4727,8 +4756,7 @@ HWY_API V CLMulUpper(V a, V b) {
   return Or(Or(And(m0, k1), And(m1, k2)), Or(And(m2, k4), And(m3, k8)));
 }
 
-#endif  // HWY_NATIVE_AES
-#endif  // HWY_TARGET != HWY_SCALAR
+#endif  // !HWY_NATIVE_AES && (HWY_TARGET != HWY_SCALAR || HWY_IDE)
 
 // ------------------------------ PopulationCount
 
@@ -4805,6 +4833,14 @@ HWY_API V PopulationCount(V v) {
   return Add(ShiftRight<32>(vals), And(vals, Set(d, 0xFFULL)));
 }
 #endif
+
+// Signed: delegate to unsigned to avoid sign-extending ShiftRight.
+template <class V, HWY_IF_SIGNED_V(V)>
+HWY_API V PopulationCount(V v) {
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  return BitCast(d, PopulationCount(BitCast(du, v)));
+}
 
 #endif  // HWY_NATIVE_POPCNT
 
@@ -9219,6 +9255,30 @@ HWY_API V BroadcastBlock(V v) {
 
 #endif  // HWY_NATIVE_BLK_INSERT_EXTRACT
 
+// ------------------------------ ConcatEvenBlocks / ConcatOddBlocks
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API VFromD<D> ConcatEvenBlocks(D /*d*/, VFromD<D> /*hi*/, VFromD<D> lo) {
+  return lo;
+}
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API VFromD<D> ConcatOddBlocks(D /*d*/, VFromD<D> hi, VFromD<D> /*lo*/) {
+  return hi;
+}
+
+#if HWY_MAX_BYTES >= 32 && !HWY_HAVE_SCALABLE
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_API VFromD<D> ConcatEvenBlocks(D d, VFromD<D> hi, VFromD<D> lo) {
+  return ConcatLowerLower(d, hi, lo);
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_API VFromD<D> ConcatOddBlocks(D d, VFromD<D> hi, VFromD<D> lo) {
+  return ConcatUpperUpper(d, hi, lo);
+}
+#endif  // HWY_MAX_BYTES >= 32 && !HWY_HAVE_SCALABLE
+
 // ------------------------------ BroadcastLane
 #if (defined(HWY_NATIVE_BROADCASTLANE) == defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_BROADCASTLANE
@@ -9692,6 +9752,44 @@ HWY_API V MaskedAndOr(V no, M m, V a, V b) {
   return IfThenElse(m, And(a, b), no);
 }
 #endif  // HWY_NATIVE_MASKED_AND_OR
+
+// ------------------------------ MaskedAbsOr, MaskedAbs (float)
+
+// Placed after MaskedAnd[Or] because targets with native masks can then fuse
+// the masking with clearing the sign bit.
+#if (defined(HWY_NATIVE_MASKED_ABS_FLOAT) == defined(HWY_TARGET_TOGGLE))
+#ifdef HWY_NATIVE_MASKED_ABS_FLOAT
+#undef HWY_NATIVE_MASKED_ABS_FLOAT
+#else
+#define HWY_NATIVE_MASKED_ABS_FLOAT
+#endif
+
+template <class V, HWY_IF_FLOAT_V(V), class M>
+HWY_API V MaskedAbsOr(V no, M m, V v) {
+#if HWY_NATIVE_MASK
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  using TU = TFromD<decltype(du)>;
+  const V not_sign = BitCast(d, Set(du, static_cast<TU>(~SignMask<TU>())));
+  return MaskedAndOr(no, m, v, not_sign);
+#else
+  return IfThenElse(m, Abs(v), no);
+#endif
+}
+
+template <class V, HWY_IF_FLOAT_V(V), class M>
+HWY_API V MaskedAbs(M m, V v) {
+#if HWY_NATIVE_MASK
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  using TU = TFromD<decltype(du)>;
+  const V not_sign = BitCast(d, Set(du, static_cast<TU>(~SignMask<TU>())));
+  return MaskedAnd(m, v, not_sign);
+#else
+  return IfThenElseZero(m, Abs(v));
+#endif
+}
+#endif  // HWY_NATIVE_MASKED_ABS_FLOAT
 
 // ------------------------------ MaskedOrOr
 

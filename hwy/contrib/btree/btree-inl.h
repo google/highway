@@ -978,6 +978,8 @@ HWY_INLINE bool TryFastInsertOffset(MapLeafNode<KeyT, ValueT>* leaf,
   if (HWY_LIKELY(new_key >= leaf->base_key)) {
     const uint64_t delta = static_cast<uint64_t>(new_key - leaf->base_key);
     if (HWY_LIKELY(delta <= kMaxDelta)) {
+      // Copy before memmove in case new_value aliases an element in vals.
+      const ValueT val_copy = new_value;
       // In MapLeafNode, keys and values share the payload buffer. We must bound
       // moves by (count - slot) rather than capacity to prevent offsets from
       // overwriting the values array, and values from overwriting tail
@@ -987,7 +989,7 @@ HWY_INLINE bool TryFastInsertOffset(MapLeafNode<KeyT, ValueT>* leaf,
       std::memmove(vals + slot + 1, vals + slot,
                    (count - slot) * sizeof(ValueT));
       offsets[slot] = static_cast<OffsetT>(delta);
-      vals[slot] = new_value;
+      vals[slot] = val_copy;
       leaf->SetNumKeys(count + 1);
       return true;
     }
@@ -999,12 +1001,14 @@ HWY_INLINE bool TryFastInsertOffset(MapLeafNode<KeyT, ValueT>* leaf,
     const uint64_t new_span = static_cast<uint64_t>(max_existing - new_key);
     if (HWY_LIKELY(new_span <= kMaxDelta)) {
       const OffsetT shift = static_cast<OffsetT>(leaf->base_key - new_key);
+      // Copy before memmove in case new_value aliases an element in vals.
+      const ValueT val_copy = new_value;
       // Moves must be bounded by count (not capacity) because offsets and
       // values share the payload buffer.
       std::memmove(offsets + 1, offsets, count * sizeof(OffsetT));
       std::memmove(vals + 1, vals, count * sizeof(ValueT));
       offsets[0] = 0;
-      vals[0] = new_value;
+      vals[0] = val_copy;
 
       // Vectorized offset adjustment: add (old_base_key - new_key) to each
       // existing offset now that new_key has become the base_key.
@@ -1100,12 +1104,14 @@ HWY_INLINE bool TryFastInsertIntoLeaf(MapLeafNode<KeyT, ValueT>* leaf,
       if (HWY_UNLIKELY(count >= Leaf::kMax32)) return false;
       ValueT* vals = leaf->Values();
       auto* raw_keys = HWY_RCAST_ALIGNED(uint32_t*, leaf->payload);
+      // Copy before memmove in case value aliases an element in vals.
+      const ValueT val_copy = value;
       std::memmove(raw_keys + slot + 1, raw_keys + slot,
                    (count - slot) * sizeof(uint32_t));
       std::memmove(vals + slot + 1, vals + slot,
                    (count - slot) * sizeof(ValueT));
       raw_keys[slot] = static_cast<uint32_t>(new_key);
-      vals[slot] = value;
+      vals[slot] = val_copy;
       if (HWY_UNLIKELY(slot == 0)) leaf->base_key = new_key;
       leaf->SetNumKeys(count + 1);
       return true;
@@ -1117,11 +1123,13 @@ HWY_INLINE bool TryFastInsertIntoLeaf(MapLeafNode<KeyT, ValueT>* leaf,
     if (HWY_UNLIKELY(count >= Leaf::kMax64)) return false;
     ValueT* vals = leaf->Values();
     auto* raw_keys = HWY_RCAST_ALIGNED(uint64_t*, leaf->payload);
+    // Copy before memmove in case value aliases an element in vals.
+    const ValueT val_copy = value;
     std::memmove(raw_keys + slot + 1, raw_keys + slot,
                  (count - slot) * sizeof(uint64_t));
     std::memmove(vals + slot + 1, vals + slot, (count - slot) * sizeof(ValueT));
     raw_keys[slot] = static_cast<uint64_t>(new_key);
-    vals[slot] = value;
+    vals[slot] = val_copy;
     if (HWY_UNLIKELY(slot == 0)) leaf->base_key = new_key;
     leaf->SetNumKeys(count + 1);
     return true;
@@ -1812,6 +1820,19 @@ void MergeLeaves(MapLeafNode<KeyT, ValueT>* leaf,
 // Unified BTree Engine
 // -----------------------------------------------------------------------------
 
+namespace detail {
+// Target-scoped internal accessor for BTree (defined inside HWY_NAMESPACE so
+// it shares the caller's SIMD target attribute when inlining
+// MakeConstIterator).
+struct BTreeIteratorAccess {
+  template <typename TreeT, typename LeafPtrT>
+  static HWY_INLINE auto MakeConstIterator(const TreeT& tree HWY_LIFETIME_BOUND,
+                                           LeafPtrT leaf, size_t slot) {
+    return tree.MakeConstIterator(leaf, slot);
+  }
+};
+}  // namespace detail
+
 // Supports two operational modes:
 // 1. Standalone Mode (Owning): Default-constructed BTree instances own their
 //    own state (owned_state_) and deallocate nodes upon destruction.
@@ -1820,12 +1841,15 @@ void MergeLeaves(MapLeafNode<KeyT, ValueT>* leaf,
 //    without copying data, and leaves node deallocation to the external owner.
 //
 // Iterator invalidation: as with absl::btree_*, any mutation (insert, erase,
-// insert_or_assign, operator[], clear, Build, swap, assignment) may invalidate
-// ALL outstanding iterators, pointers and references, including end(). Keys
-// are stored delta-compressed inside 512-byte leaves, so an insert can shift,
-// recompress or split a leaf, and an erase can merge or free one. To continue
-// iterating after a mutation, use the iterator returned by insert() or
-// erase(iterator); do not reuse iterators obtained before the mutation.
+// insert_or_assign, operator[], clear, Build, move, swap, assignment) may
+// invalidate ALL outstanding iterators, pointers and references, including
+// end(). Note: invalidating iterators on swap is stricter than absl::btree_*
+// because Highway iterators bind to `state_` for O(1) cross-container
+// validation. Keys are stored delta-compressed inside 512-byte leaves, so an
+// insert can shift, recompress or split a leaf, and an erase can merge or free
+// one. To continue iterating after a mutation, use the iterator returned by
+// insert() or erase(iterator); do not reuse iterators obtained before the
+// mutation.
 template <typename Traits>
 class BTree {
  public:
@@ -1835,8 +1859,8 @@ class BTree {
   using Internal = InternalNode<StorageKeyT>;
   using State = BTreeState<KeyT, Leaf>;
 
-  State* state() { return state_; }
-  const State* state() const { return state_; }
+  State* state() HWY_LIFETIME_BOUND { return state_; }
+  const State* state() const HWY_LIFETIME_BOUND { return state_; }
   using key_type = KeyT;
   using value_type = typename Traits::value_type;
   using mapped_type = typename Traits::mapped_type;
@@ -1852,13 +1876,13 @@ class BTree {
   // operator-> return lightweight proxy objects without heap allocation.
 
   struct SetConstRef {
-    KeyT val;
+    const KeyT val;
     KeyT operator*() const { return val; }
-    const KeyT* operator->() const { return &val; }
+    const KeyT* operator->() const HWY_LIFETIME_BOUND { return &val; }
   };
 
   struct MapConstRef {
-    KeyT first;
+    const KeyT first;
     const mapped_type& second;
     // Lets `value_type kv = *it;` and range constructors such as
     // std::vector<value_type>(m.begin(), m.end()) compile.
@@ -1867,11 +1891,11 @@ class BTree {
 
   struct MapConstArrowProxy {
     MapConstRef ref;
-    const MapConstRef* operator->() const { return &ref; }
+    const MapConstRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
   struct MapMutRef {
-    KeyT first;
+    const KeyT first;
     mapped_type& second;
     operator std::pair<KeyT, mapped_type>() const { return {first, second}; }
     // iterator::reference -> const_iterator::reference, as for std containers.
@@ -1880,10 +1904,10 @@ class BTree {
 
   struct MapMutArrowProxy {
     MapMutRef ref;
-    MapMutRef* operator->() { return &ref; }
+    const MapMutRef* operator->() const HWY_LIFETIME_BOUND { return &ref; }
   };
 
-  class const_iterator {
+  class HWY_ATTR_VIEW const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -1892,11 +1916,12 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapConstArrowProxy, SetConstRef>;
 
     const_iterator() = default;
-    const_iterator(const Leaf* leaf, size_t slot,
-                   const Leaf* last_leaf = nullptr)
-        : leaf_(leaf), slot_(slot), last_leaf_(last_leaf) {}
 
     auto operator*() const {
+      AssertValidGeneration();
+      HWY_DASSERT_M(
+          leaf_ != nullptr && slot_ < leaf_->NumKeys(),
+          "Attempting to dereference an invalid or end() BTree iterator");
       if constexpr (Traits::kIsMap) {
         return MapConstRef{
             KeyCodec<KeyT>::FromStorage(GetLeafKey(leaf_, slot_)),
@@ -1910,12 +1935,12 @@ class BTree {
       if constexpr (Traits::kIsMap) {
         return MapConstArrowProxy{operator*()};
       } else {
-        return SetConstRef{
-            KeyCodec<KeyT>::FromStorage(GetLeafKey(leaf_, slot_))};
+        return SetConstRef{operator*()};
       }
     }
 
-    const_iterator& operator++() {
+    const_iterator& operator++() HWY_LIFETIME_BOUND {
+      AssertValidGeneration();
       if (HWY_UNLIKELY(leaf_ == nullptr)) return *this;
       slot_++;
       if (HWY_UNLIKELY(slot_ >= leaf_->NumKeys())) {
@@ -1932,7 +1957,8 @@ class BTree {
       return tmp;
     }
 
-    const_iterator& operator--() {
+    const_iterator& operator--() HWY_LIFETIME_BOUND {
+      AssertValidGeneration();
       if (HWY_UNLIKELY(leaf_ == nullptr)) {
         leaf_ = last_leaf_;
         slot_ = (leaf_ != nullptr) ? leaf_->NumKeys() - 1 : 0;
@@ -1954,6 +1980,16 @@ class BTree {
     }
 
     bool operator==(const const_iterator& other) const {
+#if HWY_BTREE_CHECK_ITERATORS
+      HWY_ASSERT_M(
+          owner_state_ == other.owner_state_,
+          "Comparing iterators from different or default-constructed BTrees");
+      if (owner_state_ != nullptr) {
+        HWY_ASSERT_M(generation_ == owner_state_->Generation() &&
+                         other.generation_ == owner_state_->Generation(),
+                     "Attempting to compare an invalidated BTree iterator");
+      }
+#endif
       if (leaf_ == nullptr && other.leaf_ == nullptr) return true;
       return leaf_ == other.leaf_ && slot_ == other.slot_;
     }
@@ -1964,14 +2000,51 @@ class BTree {
     const Leaf* node() const { return leaf_; }
     const Leaf* leaf() const { return leaf_; }
     size_t slot() const { return slot_; }
+#if HWY_BTREE_CHECK_ITERATORS
+    const State* owner_state() const { return owner_state_; }
+    size_t generation() const { return generation_; }
+#endif
 
    protected:
+    friend class BTree;
+
+    const_iterator(const Leaf* leaf HWY_LIFETIME_BOUND, size_t slot,
+                   const Leaf* last_leaf HWY_LIFETIME_BOUND
+#if HWY_BTREE_CHECK_ITERATORS
+                   ,
+                   const State* owner_state HWY_LIFETIME_BOUND,
+                   size_t generation
+#endif
+                   )
+        : leaf_(leaf),
+          slot_(slot),
+          last_leaf_(last_leaf)
+#if HWY_BTREE_CHECK_ITERATORS
+          ,
+          owner_state_(owner_state),
+          generation_(generation)
+#endif
+    {
+    }
+
+    void AssertValidGeneration() const {
+#if HWY_BTREE_CHECK_ITERATORS
+      HWY_ASSERT_M(
+          owner_state_ != nullptr && owner_state_->Generation() == generation_,
+          "Attempting to use an invalidated BTree iterator");
+#endif
+    }
+
     const Leaf* leaf_ = nullptr;
     size_t slot_ = 0;
     const Leaf* last_leaf_ = nullptr;
+#if HWY_BTREE_CHECK_ITERATORS
+    const State* owner_state_ = nullptr;
+    size_t generation_ = 0;
+#endif
   };
 
-  class iterator : public const_iterator {
+  class HWY_ATTR_VIEW iterator : public const_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -1980,10 +2053,12 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapMutArrowProxy, SetConstRef>;
 
     iterator() = default;
-    iterator(Leaf* leaf, size_t slot, Leaf* last_leaf = nullptr)
-        : const_iterator(leaf, slot, last_leaf) {}
 
     auto operator*() const {
+      this->AssertValidGeneration();
+      HWY_DASSERT_M(
+          this->leaf_ != nullptr && this->slot_ < this->leaf_->NumKeys(),
+          "Attempting to dereference an invalid or end() BTree iterator");
       if constexpr (Traits::kIsMap) {
         return MapMutRef{
             KeyCodec<KeyT>::FromStorage(GetLeafKey(this->leaf_, this->slot_)),
@@ -1998,12 +2073,11 @@ class BTree {
       if constexpr (Traits::kIsMap) {
         return MapMutArrowProxy{operator*()};
       } else {
-        return SetConstRef{
-            KeyCodec<KeyT>::FromStorage(GetLeafKey(this->leaf_, this->slot_))};
+        return SetConstRef{operator*()};
       }
     }
 
-    iterator& operator++() {
+    iterator& operator++() HWY_LIFETIME_BOUND {
       const_iterator::operator++();
       return *this;
     }
@@ -2014,7 +2088,7 @@ class BTree {
       return tmp;
     }
 
-    iterator& operator--() {
+    iterator& operator--() HWY_LIFETIME_BOUND {
       const_iterator::operator--();
       return *this;
     }
@@ -2025,14 +2099,28 @@ class BTree {
       return tmp;
     }
 
-    operator const_iterator() const {
-      return const_iterator(this->leaf_, this->slot_, this->last_leaf_);
-    }
-
     Leaf* leaf() const { return const_cast<Leaf*>(this->leaf_); }
+
+   private:
+    friend class BTree;
+
+    iterator(Leaf* leaf HWY_LIFETIME_BOUND, size_t slot,
+             Leaf* last_leaf HWY_LIFETIME_BOUND
+#if HWY_BTREE_CHECK_ITERATORS
+             ,
+             const State* owner_state HWY_LIFETIME_BOUND, size_t generation
+#endif
+             )
+        : const_iterator(leaf, slot, last_leaf
+#if HWY_BTREE_CHECK_ITERATORS
+                         ,
+                         owner_state, generation
+#endif
+          ) {
+    }
   };
 
-  class const_reverse_iterator {
+  class HWY_ATTR_VIEW const_reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -2041,7 +2129,8 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapConstArrowProxy, SetConstRef>;
 
     const_reverse_iterator() = default;
-    explicit const_reverse_iterator(const_iterator it) : current_(it) {}
+    explicit const_reverse_iterator(const_iterator it HWY_LIFETIME_BOUND)
+        : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -2055,7 +2144,7 @@ class BTree {
       return tmp.operator->();
     }
 
-    const_reverse_iterator& operator++() {
+    const_reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -2064,7 +2153,7 @@ class BTree {
       --current_;
       return tmp;
     }
-    const_reverse_iterator& operator--() {
+    const_reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -2087,7 +2176,7 @@ class BTree {
     const_iterator current_;
   };
 
-  class reverse_iterator {
+  class HWY_ATTR_VIEW reverse_iterator {
    public:
     using iterator_category = std::bidirectional_iterator_tag;
     using value_type = typename Traits::value_type;
@@ -2096,7 +2185,7 @@ class BTree {
     using pointer = hwy::If<Traits::kIsMap, MapMutArrowProxy, SetConstRef>;
 
     reverse_iterator() = default;
-    explicit reverse_iterator(iterator it) : current_(it) {}
+    explicit reverse_iterator(iterator it HWY_LIFETIME_BOUND) : current_(it) {}
 
     auto operator*() const {
       auto tmp = current_;
@@ -2110,7 +2199,7 @@ class BTree {
       return tmp.operator->();
     }
 
-    reverse_iterator& operator++() {
+    reverse_iterator& operator++() HWY_LIFETIME_BOUND {
       --current_;
       return *this;
     }
@@ -2119,7 +2208,7 @@ class BTree {
       --current_;
       return tmp;
     }
-    reverse_iterator& operator--() {
+    reverse_iterator& operator--() HWY_LIFETIME_BOUND {
       ++current_;
       return *this;
     }
@@ -2179,7 +2268,8 @@ class BTree {
 
   // Adapter constructor: operates directly on an external BTreeState (e.g.
   // from hwy::BTreeSet) without copying nodes or taking ownership.
-  explicit BTree(State* external_state) : state_(external_state) {}
+  explicit BTree(State* external_state HWY_LIFETIME_BOUND)
+      : state_(external_state) {}
 
   ~BTree() {
     // Only deallocate nodes if this instance owns the state. In adapter mode,
@@ -2195,8 +2285,11 @@ class BTree {
   // or out of the external state it refers to (moving from an adapter empties
   // the external owner's tree). A move-constructed BTree always owns its state.
   BTree(BTree&& other) noexcept : state_(&owned_state_) {
+    const size_t other_gen = other.state_->Generation();
     owned_state_ = *other.state_;
     *other.state_ = State{};
+    owned_state_.SetGeneration(0);
+    other.state_->SetGeneration(other_gen + 1);
   }
 
   BTree& operator=(BTree&& other) noexcept {
@@ -2204,8 +2297,12 @@ class BTree {
     // between two adapters of the same external state are both no-ops.
     if (state_ != other.state_) {
       clear();
+      const size_t dst_gen = state_->Generation();
+      const size_t src_gen = other.state_->Generation();
       *state_ = *other.state_;
       *other.state_ = State{};
+      state_->SetGeneration(dst_gen);  // clear() already bumped dst_gen
+      other.state_->SetGeneration(src_gen + 1);
     }
     return *this;
   }
@@ -2252,8 +2349,13 @@ class BTree {
   }
 
   void swap(BTree& other) noexcept {
+    if (state_ == other.state_) return;
+    const size_t a_gen = state_->Generation();
+    const size_t b_gen = other.state_->Generation();
     using std::swap;
     swap(*state_, *other.state_);
+    state_->SetGeneration(a_gen + 1);
+    other.state_->SetGeneration(b_gen + 1);
   }
 
   friend void swap(BTree& a, BTree& b) noexcept { a.swap(b); }
@@ -2275,7 +2377,8 @@ class BTree {
   // Parameters:
   // - keys: Pointer to keys, in any order; duplicates are allowed.
   // - num_keys: Total number of keys in the array.
-  // - fill_ratio: Target fill factor per leaf node (between 0.1 and 1.0).
+  // - fill_ratio: Target fill factor per leaf node (between 0.1 and 1.0;
+  //   out-of-range values are clamped, and NaN defaults to 1.0).
   //     * 1.0f (default): Maximum memory density and fastest throughput for
   //       read-heavy or static lookup workloads.
   //     * 0.75f - 0.85f: Leaves headroom in leaves to accommodate subsequent
@@ -2342,7 +2445,8 @@ class BTree {
   // - keys: Pointer to keys.
   // - values: Pointer to corresponding values.
   // - num_keys: Number of key-value pairs.
-  // - fill_ratio: Target fill factor per leaf node (between 0.1 and 1.0).
+  // - fill_ratio: Target fill factor per leaf node (between 0.1 and 1.0;
+  //   out-of-range values are clamped, and NaN defaults to 1.0).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
   static BTree Build(const KeyT* keys, const V* values, size_t num_keys,
@@ -2440,33 +2544,33 @@ class BTree {
   }
 
   // Returns const_iterator to key if found, or end() otherwise.
-  HWY_INLINE const_iterator find(KeyT key) const {
+  HWY_INLINE const_iterator find(KeyT key) const HWY_LIFETIME_BOUND {
     return FindInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
   // Returns iterator to key if found, or end() otherwise.
-  HWY_INLINE iterator find(KeyT key) {
+  HWY_INLINE iterator find(KeyT key) HWY_LIFETIME_BOUND {
     return FindInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
   // Returns const_iterator to the first key >= target, or end() if all keys <
   // target.
-  HWY_INLINE const_iterator lower_bound(KeyT target) const {
+  HWY_INLINE const_iterator lower_bound(KeyT target) const HWY_LIFETIME_BOUND {
     return LowerBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
   // Returns iterator to the first key >= target, or end() if all keys < target.
-  HWY_INLINE iterator lower_bound(KeyT target) {
+  HWY_INLINE iterator lower_bound(KeyT target) HWY_LIFETIME_BOUND {
     return LowerBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
   // Returns an iterator to the first key that is > target, or end() if none.
-  HWY_INLINE const_iterator upper_bound(KeyT target) const {
+  HWY_INLINE const_iterator upper_bound(KeyT target) const HWY_LIFETIME_BOUND {
     return UpperBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
   // Returns an iterator to the first key that is > target, or end() if none.
-  HWY_INLINE iterator upper_bound(KeyT target) {
+  HWY_INLINE iterator upper_bound(KeyT target) HWY_LIFETIME_BOUND {
     return UpperBoundInternal(KeyCodec<KeyT>::ToStorage(target));
   }
 
@@ -2633,7 +2737,7 @@ class BTree {
         auto* leaf = static_cast<Leaf*>(curr[b]);
         size_t slot = 0;
         if (LeafContains(leaf, q[b], &slot)) {
-          results[i + b] = const_iterator(leaf, slot, state_->last_leaf_);
+          results[i + b] = MakeConstIterator(leaf, slot);
         } else {
           results[i + b] = end();
         }
@@ -2681,9 +2785,9 @@ class BTree {
         auto* leaf = static_cast<Leaf*>(curr[b]);
         size_t slot = FindLeafSlot(leaf, q[b]);
         if (HWY_LIKELY(slot < leaf->NumKeys())) {
-          results[i + b] = const_iterator(leaf, slot, state_->last_leaf_);
+          results[i + b] = MakeConstIterator(leaf, slot);
         } else if (HWY_LIKELY(leaf->Next() != nullptr)) {
-          results[i + b] = const_iterator(leaf->Next(), 0, state_->last_leaf_);
+          results[i + b] = MakeConstIterator(leaf->Next(), 0);
         } else {
           results[i + b] = end();
         }
@@ -2705,7 +2809,7 @@ class BTree {
 
   // Inserts a key into the Set. Returns pair of (iterator, bool_inserted).
   template <bool IsMap = Traits::kIsMap, typename = std::enable_if_t<!IsMap>>
-  std::pair<iterator, bool> insert(KeyT key) {
+  std::pair<iterator, bool> insert(KeyT key) HWY_LIFETIME_BOUND {
     return InsertSetInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
@@ -2713,9 +2817,10 @@ class BTree {
   // bool_inserted).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> insert(const std::pair<KeyT, V>& kv) {
+  std::pair<iterator, bool> insert(const std::pair<KeyT, V>& kv)
+      HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(kv.first),
-                             static_cast<mapped_type>(kv.second),
+                             static_cast<const mapped_type&>(kv.second),
                              /*assign_if_exists=*/false);
   }
 
@@ -2723,39 +2828,42 @@ class BTree {
   // bool_inserted).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> insert(KeyT key, const V& value) {
+  std::pair<iterator, bool> insert(KeyT key,
+                                   const V& value) HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(key),
-                             static_cast<mapped_type>(value),
+                             static_cast<const mapped_type&>(value),
                              /*assign_if_exists=*/false);
   }
 
   // Inserts a key-value pair or updates existing key's value.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> insert_or_assign(KeyT key, const V& value) {
+  std::pair<iterator, bool> insert_or_assign(KeyT key, const V& value)
+      HWY_LIFETIME_BOUND {
     return InsertMapInternal(KeyCodec<KeyT>::ToStorage(key),
-                             static_cast<mapped_type>(value),
+                             static_cast<const mapped_type&>(value),
                              /*assign_if_exists=*/true);
   }
 
   // Emplaces a key-value pair into the Map (does not overwrite if key exists).
   template <typename V = mapped_type, typename... Args,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  std::pair<iterator, bool> emplace(KeyT key, Args&&... args) {
+  std::pair<iterator, bool> emplace(KeyT key,
+                                    Args&&... args) HWY_LIFETIME_BOUND {
     return insert(key, V(std::forward<Args>(args)...));
   }
 
   // Emplaces a key into the Set.
   template <typename... Args, bool IsMap = Traits::kIsMap,
             typename = std::enable_if_t<!IsMap>>
-  std::pair<iterator, bool> emplace(Args&&... args) {
+  std::pair<iterator, bool> emplace(Args&&... args) HWY_LIFETIME_BOUND {
     return insert(KeyT(std::forward<Args>(args)...));
   }
 
   // Inserts a key into the Set using `hint` as a suggestion for the insertion
   // position. Returns an iterator to the inserted or existing element.
   template <bool IsMap = Traits::kIsMap, typename = std::enable_if_t<!IsMap>>
-  iterator insert(const_iterator hint, KeyT key) {
+  iterator insert(const_iterator hint, KeyT key) HWY_LIFETIME_BOUND {
     return InsertHintSetInternal(hint, KeyCodec<KeyT>::ToStorage(key));
   }
 
@@ -2764,9 +2872,10 @@ class BTree {
   // element.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator insert(const_iterator hint, const std::pair<KeyT, V>& kv) {
+  iterator insert(const_iterator hint,
+                  const std::pair<KeyT, V>& kv) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(kv.first),
-                                 static_cast<mapped_type>(kv.second),
+                                 static_cast<const mapped_type&>(kv.second),
                                  /*assign_if_exists=*/false);
   }
 
@@ -2775,9 +2884,10 @@ class BTree {
   // element.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator insert(const_iterator hint, KeyT key, const V& value) {
+  iterator insert(const_iterator hint, KeyT key,
+                  const V& value) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(key),
-                                 static_cast<mapped_type>(value),
+                                 static_cast<const mapped_type&>(value),
                                  /*assign_if_exists=*/false);
   }
 
@@ -2785,9 +2895,10 @@ class BTree {
   // as a suggestion for the insertion position.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator insert_or_assign(const_iterator hint, KeyT key, const V& value) {
+  iterator insert_or_assign(const_iterator hint, KeyT key,
+                            const V& value) HWY_LIFETIME_BOUND {
     return InsertHintMapInternal(hint, KeyCodec<KeyT>::ToStorage(key),
-                                 static_cast<mapped_type>(value),
+                                 static_cast<const mapped_type&>(value),
                                  /*assign_if_exists=*/true);
   }
 
@@ -2795,21 +2906,23 @@ class BTree {
   // key exists).
   template <typename V = mapped_type, typename... Args,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  iterator emplace_hint(const_iterator hint, KeyT key, Args&&... args) {
+  iterator emplace_hint(const_iterator hint, KeyT key,
+                        Args&&... args) HWY_LIFETIME_BOUND {
     return insert(hint, key, V(std::forward<Args>(args)...));
   }
 
   // Emplaces a key into the Set using `hint`.
   template <typename... Args, bool IsMap = Traits::kIsMap,
             typename = std::enable_if_t<!IsMap>>
-  iterator emplace_hint(const_iterator hint, Args&&... args) {
+  iterator emplace_hint(const_iterator hint,
+                        Args&&... args) HWY_LIFETIME_BOUND {
     return insert(hint, KeyT(std::forward<Args>(args)...));
   }
 
   // Subscript operator for Map: inserts default value if key not present.
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  V& operator[](KeyT key) {
+  V& operator[](KeyT key) HWY_LIFETIME_BOUND {
     auto res = insert(key, V{});
     return res.first.leaf()->Values()[res.first.slot()];
   }
@@ -2817,7 +2930,7 @@ class BTree {
   // Bounds-checked value accessor (const).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  const V& at(KeyT key) const {
+  const V& at(KeyT key) const HWY_LIFETIME_BOUND {
     auto it = find(key);
     if (it == end()) {
       HWY_ABORT("BTreeMap::at: key not found");
@@ -2828,7 +2941,7 @@ class BTree {
   // Bounds-checked value accessor (mutable).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  V& at(KeyT key) {
+  V& at(KeyT key) HWY_LIFETIME_BOUND {
     auto it = find(key);
     if (it == end()) {
       HWY_ABORT("BTreeMap::at: key not found");
@@ -2839,14 +2952,14 @@ class BTree {
   // Fast direct value pointer lookup without iterator construction (const).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  const V* FindValue(KeyT key) const {
+  HWY_INLINE const V* FindValue(KeyT key) const HWY_LIFETIME_BOUND {
     return FindValueInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
   // Fast direct value pointer lookup without iterator construction (mutable).
   template <typename V = mapped_type,
             typename = std::enable_if_t<Traits::kIsMap && !std::is_void_v<V>>>
-  V* FindValue(KeyT key) {
+  HWY_INLINE V* FindValue(KeyT key) HWY_LIFETIME_BOUND {
     return FindValueInternal(KeyCodec<KeyT>::ToStorage(key));
   }
 
@@ -2863,8 +2976,10 @@ class BTree {
   //   }
   // Cost is one additional root-to-leaf descent to re-locate the successor,
   // because erasing may merge or free the leaf that `pos` pointed into.
-  iterator erase(const_iterator pos) {
-    HWY_DASSERT(pos.leaf() != nullptr && pos.slot() < pos.leaf()->NumKeys());
+  iterator erase(const_iterator pos) HWY_LIFETIME_BOUND {
+    AssertValidIterator(pos);
+    HWY_ASSERT_M(pos.leaf() != nullptr && pos.slot() < pos.leaf()->NumKeys(),
+                 "BTree::erase: iterator is not dereferenceable");
     const StorageKeyT key = GetLeafKey(pos.leaf(), pos.slot());
     const size_t erased = EraseInternal(key);
     HWY_DASSERT(erased == 1);
@@ -2886,43 +3001,51 @@ class BTree {
     state_->last_leaf_ = nullptr;
     state_->tree_height_ = 0;
     state_->num_elements_ = 0;
-    state_->num_leaves_ = 0;
-    state_->num_internals_ = 0;
+    state_->BumpGeneration();
   }
 
   size_t size() const { return state_->num_elements_; }
   bool empty() const { return state_->num_elements_ == 0; }
   size_t height() const { return state_->tree_height_; }
   size_t AllocatedBytes() const {
-    return state_->num_leaves_ * sizeof(Leaf) +
-           state_->num_internals_ * sizeof(Internal);
+    if (state_->root_ == nullptr) return 0;
+    if (state_->tree_height_ == 0) return sizeof(Leaf);
+    size_t num_leaves = 0;
+    size_t num_internals = 0;
+    CountSubtreeNodes(state_->root_, state_->tree_height_, &num_leaves,
+                      &num_internals);
+    return num_leaves * sizeof(Leaf) + num_internals * sizeof(Internal);
   }
 
-  iterator begin() {
-    return iterator(state_->first_leaf_, 0, state_->last_leaf_);
+  iterator begin() HWY_LIFETIME_BOUND {
+    return MakeIterator(state_->first_leaf_, 0);
   }
-  iterator end() { return iterator(nullptr, 0, state_->last_leaf_); }
-  const_iterator begin() const {
-    return const_iterator(state_->first_leaf_, 0, state_->last_leaf_);
+  iterator end() HWY_LIFETIME_BOUND { return MakeIterator(nullptr, 0); }
+  const_iterator begin() const HWY_LIFETIME_BOUND {
+    return MakeConstIterator(state_->first_leaf_, 0);
   }
-  const_iterator end() const {
-    return const_iterator(nullptr, 0, state_->last_leaf_);
+  const_iterator end() const HWY_LIFETIME_BOUND {
+    return MakeConstIterator(nullptr, 0);
   }
-  const_iterator cbegin() const { return begin(); }
-  const_iterator cend() const { return end(); }
+  const_iterator cbegin() const HWY_LIFETIME_BOUND { return begin(); }
+  const_iterator cend() const HWY_LIFETIME_BOUND { return end(); }
 
-  reverse_iterator rbegin() { return reverse_iterator(end()); }
-  reverse_iterator rend() { return reverse_iterator(begin()); }
-  const_reverse_iterator rbegin() const {
+  reverse_iterator rbegin() HWY_LIFETIME_BOUND {
+    return reverse_iterator(end());
+  }
+  reverse_iterator rend() HWY_LIFETIME_BOUND {
+    return reverse_iterator(begin());
+  }
+  const_reverse_iterator rbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(end());
   }
-  const_reverse_iterator rend() const {
+  const_reverse_iterator rend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(begin());
   }
-  const_reverse_iterator crbegin() const {
+  const_reverse_iterator crbegin() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(cend());
   }
-  const_reverse_iterator crend() const {
+  const_reverse_iterator crend() const HWY_LIFETIME_BOUND {
     return const_reverse_iterator(cbegin());
   }
 
@@ -2935,6 +3058,39 @@ class BTree {
   allocator_type get_allocator() const noexcept { return allocator_type(); }
 
  private:
+  friend struct detail::BTreeIteratorAccess;
+
+  HWY_INLINE const_iterator
+  MakeConstIterator(const Leaf* leaf, size_t slot) const HWY_LIFETIME_BOUND {
+#if HWY_BTREE_CHECK_ITERATORS
+    return const_iterator(leaf, slot, state_->last_leaf_, state_,
+                          state_->Generation());
+#else
+    return const_iterator(leaf, slot, state_->last_leaf_);
+#endif
+  }
+
+  HWY_INLINE iterator MakeIterator(Leaf* leaf, size_t slot) HWY_LIFETIME_BOUND {
+#if HWY_BTREE_CHECK_ITERATORS
+    return iterator(leaf, slot, state_->last_leaf_, state_,
+                    state_->Generation());
+#else
+    return iterator(leaf, slot, state_->last_leaf_);
+#endif
+  }
+
+  HWY_INLINE void AssertValidIterator(const const_iterator& it) const {
+#if HWY_BTREE_CHECK_ITERATORS
+    HWY_ASSERT_M(
+        it.owner_state() == state_,
+        "Iterator belongs to a different or default-constructed BTree");
+    HWY_ASSERT_M(it.generation() == state_->Generation(),
+                 "Iterator was invalidated by a previous mutation");
+#else
+    (void)it;
+#endif
+  }
+
   HWY_INLINE bool ContainsInternal(StorageKeyT key) const {
     if (HWY_UNLIKELY(state_->root_ == nullptr)) return false;
     void* curr = state_->root_;
@@ -2957,7 +3113,7 @@ class BTree {
     auto* leaf = static_cast<Leaf*>(curr);
     size_t slot = 0;
     if (LeafContains(leaf, key, &slot)) {
-      return const_iterator(leaf, slot, state_->last_leaf_);
+      return MakeConstIterator(leaf, slot);
     }
     return end();
   }
@@ -2973,7 +3129,7 @@ class BTree {
     auto* leaf = static_cast<Leaf*>(curr);
     size_t slot = 0;
     if (LeafContains(leaf, key, &slot)) {
-      return iterator(leaf, slot, state_->last_leaf_);
+      return MakeIterator(leaf, slot);
     }
     return end();
   }
@@ -2989,10 +3145,10 @@ class BTree {
     auto* leaf = static_cast<Leaf*>(curr);
     size_t slot = FindLeafSlot(leaf, target);
     if (HWY_LIKELY(slot < leaf->NumKeys())) {
-      return const_iterator(leaf, slot, state_->last_leaf_);
+      return MakeConstIterator(leaf, slot);
     }
     if (HWY_LIKELY(leaf->Next() != nullptr)) {
-      return const_iterator(leaf->Next(), 0, state_->last_leaf_);
+      return MakeConstIterator(leaf->Next(), 0);
     }
     return end();
   }
@@ -3008,10 +3164,10 @@ class BTree {
     auto* leaf = static_cast<Leaf*>(curr);
     size_t slot = FindLeafSlot(leaf, target);
     if (HWY_LIKELY(slot < leaf->NumKeys())) {
-      return iterator(leaf, slot, state_->last_leaf_);
+      return MakeIterator(leaf, slot);
     }
     if (HWY_LIKELY(leaf->Next() != nullptr)) {
-      return iterator(leaf->Next(), 0, state_->last_leaf_);
+      return MakeIterator(leaf->Next(), 0);
     }
     return end();
   }
@@ -3027,10 +3183,10 @@ class BTree {
     auto* leaf = static_cast<Leaf*>(curr);
     size_t slot = FindLeafSlot<BoundMode::kUpperBound>(leaf, target);
     if (HWY_LIKELY(slot < leaf->NumKeys())) {
-      return const_iterator(leaf, slot, state_->last_leaf_);
+      return MakeConstIterator(leaf, slot);
     }
     if (HWY_LIKELY(leaf->Next() != nullptr)) {
-      return const_iterator(leaf->Next(), 0, state_->last_leaf_);
+      return MakeConstIterator(leaf->Next(), 0);
     }
     return end();
   }
@@ -3046,10 +3202,10 @@ class BTree {
     auto* leaf = static_cast<Leaf*>(curr);
     size_t slot = FindLeafSlot<BoundMode::kUpperBound>(leaf, target);
     if (HWY_LIKELY(slot < leaf->NumKeys())) {
-      return iterator(leaf, slot, state_->last_leaf_);
+      return MakeIterator(leaf, slot);
     }
     if (HWY_LIKELY(leaf->Next() != nullptr)) {
-      return iterator(leaf->Next(), 0, state_->last_leaf_);
+      return MakeIterator(leaf->Next(), 0);
     }
     return end();
   }
@@ -3131,7 +3287,6 @@ class BTree {
         auto* r_leaf = static_cast<Leaf*>(parent->children[merge_idx + 1]);
 
         MergeLeaves(l_leaf, r_leaf, state_->last_leaf_);
-        state_->num_leaves_--;
 
         // Remove separator key and child pointer from parent
         RemoveInternalEntry(parent, merge_idx);
@@ -3207,7 +3362,6 @@ class BTree {
 
             // 4. Free the absorbed right_internal node.
             delete right_internal;
-            state_->num_internals_--;
 
             // 5. Remove keys[u_merge_idx] (sep_key) and
             //    children[u_merge_idx + 1] (right_internal) from upper_parent,
@@ -3278,7 +3432,6 @@ class BTree {
           state_->root_ = root->children[0];
           state_->tree_height_--;
           delete root;
-          state_->num_internals_--;
         }
       }
     }
@@ -3307,7 +3460,6 @@ class BTree {
 
       // Case B: Parent is full (16 keys, 17 children) -> Internal node split!
       auto* new_internal = new Internal();
-      state_->num_internals_++;
 
       // Assemble all 17 keys and 18 children in sorted order on the stack.
       constexpr size_t kTotalK = Internal::kCapacity + 1;
@@ -3353,7 +3505,6 @@ class BTree {
 
     // Root split (grows tree height by 1)
     auto* new_root = new Internal();
-    state_->num_internals_++;
     new_root->keys[0] = promo_key;
     new_root->children[0] = state_->root_;
     new_root->children[1] = promo_child;
@@ -3377,12 +3528,12 @@ class BTree {
       // In-place fast erase from leaf
       TryFastEraseFromLeaf(leaf, slot);
       state_->num_elements_--;
+      state_->BumpGeneration();
       if (HWY_UNLIKELY(leaf->NumKeys() == 0)) {
         delete leaf;
         state_->root_ = nullptr;
         state_->first_leaf_ = nullptr;
         state_->last_leaf_ = nullptr;
-        state_->num_leaves_ = 0;
       }
       return 1;
     }
@@ -3409,6 +3560,7 @@ class BTree {
     // In-place fast erase from leaf
     TryFastEraseFromLeaf(leaf, slot);
     state_->num_elements_--;
+    state_->BumpGeneration();
 
     // Underflow Handling: If leaf has <= Leaf::kMax16 / 2 keys, attempt merge
     // with adjacent siblings
@@ -3423,7 +3575,12 @@ class BTree {
                                   Leaf** HWY_RESTRICT out_leaf,
                                   size_t* HWY_RESTRICT out_slot,
                                   bool* HWY_RESTRICT out_duplicate) {
-    if (HWY_UNLIKELY(state_->root_ == nullptr)) return false;
+    AssertValidIterator(hint);
+    if (HWY_UNLIKELY(state_->root_ == nullptr)) {
+      HWY_ASSERT_M(hint.leaf() == nullptr,
+                   "BTree::insert(hint): non-end iterator on empty tree");
+      return false;
+    }
 
     Leaf* leaf = const_cast<Leaf*>(hint.leaf());
     size_t h_slot = hint.slot();
@@ -3435,7 +3592,8 @@ class BTree {
     }
 
     const size_t count = leaf->NumKeys();
-    HWY_DASSERT(h_slot < count);
+    HWY_ASSERT_M(h_slot < count,
+                 "BTree::insert(hint): iterator slot out of range");
     const StorageKeyT hint_key = GetLeafKey(leaf, h_slot);
 
     if (HWY_UNLIKELY(key == hint_key)) {
@@ -3517,6 +3675,7 @@ class BTree {
     // Tier 1: Fast-path in-place insert without recompression
     if (HWY_LIKELY(TryFastInsertIntoLeaf<Traits>(leaf, key, slot))) {
       state_->num_elements_++;
+      state_->BumpGeneration();
       return true;
     }
     // Tier 2: Slow-path mode widening (upgrades compression mode if leaf has
@@ -3524,6 +3683,7 @@ class BTree {
     if (CanLeafFitInsert(leaf, key)) {
       InsertIntoLeaf(leaf, slot, key);
       state_->num_elements_++;
+      state_->BumpGeneration();
       return true;
     }
     return false;
@@ -3538,6 +3698,7 @@ class BTree {
     // Tier 1: Fast-path in-place insert without recompression
     if (HWY_LIKELY(TryFastInsertIntoLeaf<Traits>(leaf, key, value, slot))) {
       state_->num_elements_++;
+      state_->BumpGeneration();
       return true;
     }
     // Tier 2: Slow-path mode widening (upgrades compression mode if leaf has
@@ -3545,6 +3706,7 @@ class BTree {
     if (CanLeafFitInsert(leaf, key)) {
       InsertIntoLeaf(leaf, slot, key, value);
       state_->num_elements_++;
+      state_->BumpGeneration();
       return true;
     }
     return false;
@@ -3554,12 +3716,12 @@ class BTree {
     // Handle empty tree initialization
     if (HWY_UNLIKELY(state_->root_ == nullptr)) {
       state_->first_leaf_ = state_->last_leaf_ = new Leaf();
-      state_->num_leaves_ = 1;
       CompressIntoLeaf(state_->first_leaf_, &key, 1);
       state_->root_ = state_->first_leaf_;
       state_->tree_height_ = 0;
       state_->num_elements_ = 1;
-      return {iterator(state_->first_leaf_, 0, state_->last_leaf_), true};
+      state_->BumpGeneration();
+      return {MakeIterator(state_->first_leaf_, 0), true};
     }
 
     // Root leaf handling (height == 0)
@@ -3568,18 +3730,17 @@ class BTree {
       size_t slot = 0;
       // Check for duplicate key (set semantics)
       if (LeafContains(leaf, key, &slot)) {
-        return {iterator(leaf, slot, state_->last_leaf_), false};
+        return {MakeIterator(leaf, slot), false};
       }
 
       // Tier 1 & Tier 2: In-place insert (fast path or mode widening)
       if (HWY_LIKELY(TryInsertInPlace(leaf, slot, key))) {
-        return {iterator(leaf, slot, state_->last_leaf_), true};
+        return {MakeIterator(leaf, slot), true};
       }
 
       // Tier 3: Root leaf split (allocates new leaf and creates root internal
       // node)
       auto* new_leaf = new Leaf();
-      state_->num_leaves_++;
       StorageKeyT promo_key = 0;
       SplitLeafNode(leaf, new_leaf, slot, key, &promo_key);
 
@@ -3592,7 +3753,6 @@ class BTree {
       state_->last_leaf_ = new_leaf;
 
       auto* new_root = new Internal();
-      state_->num_internals_++;
       new_root->keys[0] = promo_key;
       new_root->children[0] = leaf;
       new_root->children[1] = new_leaf;
@@ -3600,6 +3760,7 @@ class BTree {
       state_->root_ = new_root;
       state_->tree_height_ = 1;
       state_->num_elements_++;
+      state_->BumpGeneration();
 
       return {FindInternal(key), true};
     }
@@ -3622,17 +3783,18 @@ class BTree {
     size_t slot = 0;
     // Check for duplicate key (set semantics)
     if (LeafContains(leaf, key, &slot)) {
-      return {iterator(leaf, slot, state_->last_leaf_), false};
+      return {MakeIterator(leaf, slot), false};
     }
 
     // Tier 1 & Tier 2: In-place insert (fast path or mode widening)
     if (HWY_LIKELY(TryInsertInPlace(leaf, slot, key))) {
-      return {iterator(leaf, slot, state_->last_leaf_), true};
+      return {MakeIterator(leaf, slot), true};
     }
 
     // Tier 2.5: Spill/rebalance with adjacent sibling before splitting
     if (TryRebalanceLeafOnInsert(path[1], child_indices[1], leaf, slot, key)) {
       state_->num_elements_++;
+      state_->BumpGeneration();
       return {FindInternal(key), true};
     }
 
@@ -3640,7 +3802,6 @@ class BTree {
     // 50/50 by default, boundary-biased for sequential appends/prepends, or
     // clamped to kMinModeCap if an outlier key forces a mode downgrade)
     auto* new_leaf = new Leaf();
-    state_->num_leaves_++;
     StorageKeyT promo_key = 0;
     SplitLeafNode(leaf, new_leaf, slot, key, &promo_key);
 
@@ -3653,6 +3814,7 @@ class BTree {
     }
     leaf->SetNext(new_leaf);
     state_->num_elements_++;
+    state_->BumpGeneration();
 
     // Propagate separator keys and splits up ancestor internal levels
     PropagateSplit(promo_key, new_leaf, path, child_indices);
@@ -3666,10 +3828,10 @@ class BTree {
     bool duplicate = false;
     if (HWY_LIKELY(CheckInsertHint(hint, key, &leaf, &slot, &duplicate))) {
       if (HWY_UNLIKELY(duplicate)) {
-        return iterator(leaf, slot, state_->last_leaf_);
+        return MakeIterator(leaf, slot);
       }
       if (HWY_LIKELY(TryInsertInPlace(leaf, slot, key))) {
-        return iterator(leaf, slot, state_->last_leaf_);
+        return MakeIterator(leaf, slot);
       }
     }
     return InsertSetInternal(key).first;
@@ -3681,12 +3843,12 @@ class BTree {
     // Handle empty tree initialization
     if (HWY_UNLIKELY(state_->root_ == nullptr)) {
       state_->first_leaf_ = state_->last_leaf_ = new Leaf();
-      state_->num_leaves_ = 1;
       CompressIntoLeaf(state_->first_leaf_, &key, &value, 1);
       state_->root_ = state_->first_leaf_;
       state_->tree_height_ = 0;
       state_->num_elements_ = 1;
-      return {iterator(state_->first_leaf_, 0, state_->last_leaf_), true};
+      state_->BumpGeneration();
+      return {MakeIterator(state_->first_leaf_, 0), true};
     }
 
     // Root leaf handling (height == 0)
@@ -3698,18 +3860,17 @@ class BTree {
         if (assign_if_exists) {
           leaf->Values()[slot] = value;
         }
-        return {iterator(leaf, slot, state_->last_leaf_), false};
+        return {MakeIterator(leaf, slot), false};
       }
 
       // Tier 1 & Tier 2: In-place insert (fast path or mode widening)
       if (HWY_LIKELY(TryInsertInPlace(leaf, slot, key, value))) {
-        return {iterator(leaf, slot, state_->last_leaf_), true};
+        return {MakeIterator(leaf, slot), true};
       }
 
       // Tier 3: Root leaf split (allocates new leaf and creates root internal
       // node)
       auto* new_leaf = new Leaf();
-      state_->num_leaves_++;
       StorageKeyT promo_key = 0;
       SplitLeafNode(leaf, new_leaf, slot, key, value, &promo_key);
 
@@ -3722,7 +3883,6 @@ class BTree {
       state_->last_leaf_ = new_leaf;
 
       auto* new_root = new Internal();
-      state_->num_internals_++;
       new_root->keys[0] = promo_key;
       new_root->children[0] = leaf;
       new_root->children[1] = new_leaf;
@@ -3730,6 +3890,7 @@ class BTree {
       state_->root_ = new_root;
       state_->tree_height_ = 1;
       state_->num_elements_++;
+      state_->BumpGeneration();
 
       return {FindInternal(key), true};
     }
@@ -3755,18 +3916,19 @@ class BTree {
       if (assign_if_exists) {
         leaf->Values()[slot] = value;
       }
-      return {iterator(leaf, slot, state_->last_leaf_), false};
+      return {MakeIterator(leaf, slot), false};
     }
 
     // Tier 1 & Tier 2: In-place insert (fast path or mode widening)
     if (HWY_LIKELY(TryInsertInPlace(leaf, slot, key, value))) {
-      return {iterator(leaf, slot, state_->last_leaf_), true};
+      return {MakeIterator(leaf, slot), true};
     }
 
     // Tier 2.5: Spill/rebalance with adjacent sibling before splitting
     if (TryRebalanceLeafOnInsert(path[1], child_indices[1], leaf, slot, key,
                                  value)) {
       state_->num_elements_++;
+      state_->BumpGeneration();
       return {FindInternal(key), true};
     }
 
@@ -3774,7 +3936,6 @@ class BTree {
     // 50/50 by default, boundary-biased for sequential appends/prepends, or
     // clamped to kMinModeCap if an outlier key forces a mode downgrade)
     auto* new_leaf = new Leaf();
-    state_->num_leaves_++;
     StorageKeyT promo_key = 0;
     SplitLeafNode(leaf, new_leaf, slot, key, value, &promo_key);
 
@@ -3787,6 +3948,7 @@ class BTree {
     }
     leaf->SetNext(new_leaf);
     state_->num_elements_++;
+    state_->BumpGeneration();
 
     // Propagate separator keys and splits up ancestor internal levels
     PropagateSplit(promo_key, new_leaf, path, child_indices);
@@ -3805,10 +3967,10 @@ class BTree {
         if (assign_if_exists) {
           leaf->Values()[slot] = value;
         }
-        return iterator(leaf, slot, state_->last_leaf_);
+        return MakeIterator(leaf, slot);
       }
       if (HWY_LIKELY(TryInsertInPlace(leaf, slot, key, value))) {
-        return iterator(leaf, slot, state_->last_leaf_);
+        return MakeIterator(leaf, slot);
       }
     }
     return InsertMapInternal(key, value, assign_if_exists).first;
@@ -3829,7 +3991,8 @@ class BTree {
     }
 
     tree.state_->num_elements_ = num_keys;
-    fill_ratio = std::clamp(fill_ratio, 0.1f, 1.0f);
+    fill_ratio =
+        ScalarIsNaN(fill_ratio) ? 1.0f : std::clamp(fill_ratio, 0.1f, 1.0f);
 
     // Unique 8-bit offsets (0..255) fit at most 256 keys; trying kMax8 (488+)
     // keys would always fail the span check below.
@@ -3853,7 +4016,6 @@ class BTree {
     // Build compressed leaf level
     for (size_t key_idx = 0; key_idx < num_keys;) {
       auto* leaf = new Leaf();
-      tree.state_->num_leaves_++;
       if (tree.state_->first_leaf_ == nullptr) tree.state_->first_leaf_ = leaf;
       if (prev_leaf != nullptr) {
         prev_leaf->SetNext(leaf);
@@ -3966,7 +4128,6 @@ class BTree {
 
       for (size_t idx = 0; idx < num_nodes;) {
         auto* internal = new Internal();
-        tree.state_->num_internals_++;
 
         const size_t remaining_nodes = num_nodes - idx;
         // Ensure every non-root internal node is at least 50% full (>= 9
@@ -4006,6 +4167,21 @@ class BTree {
     tree.state_->root_ = current_level_ptrs[0];
     tree.state_->tree_height_ = current_height;
     return tree;
+  }
+
+  static void CountSubtreeNodes(const void* node, size_t height,
+                                size_t* num_leaves, size_t* num_internals) {
+    HWY_DASSERT(node != nullptr && height >= 1);
+    const auto* internal = static_cast<const Internal*>(node);
+    ++(*num_internals);
+    if (height == 1) {
+      *num_leaves += static_cast<size_t>(internal->num_keys) + 1;
+      return;
+    }
+    for (size_t i = 0; i <= internal->num_keys; ++i) {
+      CountSubtreeNodes(internal->children[i], height - 1, num_leaves,
+                        num_internals);
+    }
   }
 
   static void DestroySubtree(void* node, size_t height) {

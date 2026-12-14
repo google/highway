@@ -1945,6 +1945,34 @@ HWY_NOINLINE bool TryPresorted(D d, Traits st, T* HWY_RESTRICT keys,
   return false;
 }
 
+// Cheap pivot for small subarrays: the median of three medians of three keys
+// spread evenly across `keys`. Returns false if all three medians are equal, so
+// the caller samples as usual; else sets min <= pivot < max of the medians.
+template <class D, class Traits, typename T>
+HWY_NOINLINE bool TrySmallPivot(D d, Traits st, const T* HWY_RESTRICT keys,
+                                size_t num, T* HWY_RESTRICT buf,
+                                Vec<D>& pivot) {
+  constexpr size_t kLanesPerKey = st.LanesPerKey();
+  const CappedTag<T, kLanesPerKey> d1;
+  // Distance between samples, rounded down to a whole key.
+  const size_t stride = ((num - kLanesPerKey) >> 3) & ~(kLanesPerKey - 1);
+  auto v0 = MedianOf3(st, LoadU(d1, keys), LoadU(d1, keys + 3 * stride),
+                      LoadU(d1, keys + 6 * stride));
+  auto v1 =
+      MedianOf3(st, LoadU(d1, keys + stride), LoadU(d1, keys + 4 * stride),
+                LoadU(d1, keys + 7 * stride));
+  auto v2 =
+      MedianOf3(st, LoadU(d1, keys + 2 * stride), LoadU(d1, keys + 5 * stride),
+                LoadU(d1, keys + num - kLanesPerKey));
+  st.Sort2(d1, v0, v2);
+  st.Sort2(d1, v0, v1);
+  st.Sort2(d1, v1, v2);
+  if (HWY_UNLIKELY(!AllTrue(d1, st.Compare(d1, v0, v2)))) return false;
+  Store(IfThenElse(st.Compare(d1, v1, v2), v1, v0), d1, buf);
+  pivot = st.SetKey(d, buf);
+  return true;
+}
+
 template <RecurseMode mode, class D, class Traits, typename T>
 HWY_NOINLINE void Recurse(D d, Traits st, T* HWY_RESTRICT keys,
                           const size_t num, T* HWY_RESTRICT buf,
@@ -1953,7 +1981,8 @@ HWY_NOINLINE void Recurse(D d, Traits st, T* HWY_RESTRICT keys,
   HWY_DASSERT(num != 0);
 
   const size_t N = Lanes(d);
-  if (HWY_UNLIKELY(num <= Constants::BaseCaseNumLanes(N))) {
+  const size_t base_case_num = Constants::BaseCaseNumLanes(N);
+  if (HWY_UNLIKELY(num <= base_case_num)) {
     BaseCase(d, st, keys, num, buf);
     return;
   }
@@ -1965,54 +1994,56 @@ HWY_NOINLINE void Recurse(D d, Traits st, T* HWY_RESTRICT keys,
     PrintMinMax(d, st, keys, num, buf);
   }
 
-  DrawSamples(d, st, keys, num, buf, state);
-
   Vec<D> pivot;
   PivotResult result = PivotResult::kNormal;
-  if (HWY_UNLIKELY(UnsortedSampleEqual(d, st, buf))) {
-    pivot = st.SetKey(d, buf);
-    size_t idx_second = 0;
-    if (HWY_UNLIKELY(AllEqual(d, st, pivot, keys, num, &idx_second))) {
-      return;
+  if (num > 8 * base_case_num || !TrySmallPivot(d, st, keys, num, buf, pivot)) {
+    DrawSamples(d, st, keys, num, buf, state);
+
+    if (HWY_UNLIKELY(UnsortedSampleEqual(d, st, buf))) {
+      pivot = st.SetKey(d, buf);
+      size_t idx_second = 0;
+      if (HWY_UNLIKELY(AllEqual(d, st, pivot, keys, num, &idx_second))) {
+        return;
+      }
+      HWY_DASSERT(idx_second % st.LanesPerKey() == 0);
+      // Must capture the value before PartitionIfTwoKeys may overwrite it.
+      const Vec<D> second = st.SetKey(d, keys + idx_second);
+      MaybePrintVector(d, "pivot", pivot, 0, st.LanesPerKey());
+      MaybePrintVector(d, "second", second, 0, st.LanesPerKey());
+
+      Vec<D> third = Zero(d);
+      // Not supported for key-value types because two 'keys' may be equivalent
+      // but not interchangeable (their values may differ).
+      if (HWY_UNLIKELY(!st.IsKV() &&
+                       PartitionIfTwoKeys(d, st, pivot, keys, num, idx_second,
+                                          second, third, buf))) {
+        return;  // Done, skip recursion because each side has all-equal keys.
+      }
+
+      // We can no longer start scanning from idx_second because
+      // PartitionIfTwoKeys may have reordered keys.
+      pivot = ChoosePivotForEqualSamples(d, st, keys, num, buf, second, third,
+                                         result);
+      // If kNormal, `pivot` is very common but not the first/last. It is
+      // tempting to do a 3-way partition (to avoid moving the =pivot keys a
+      // second time), but that is a net loss due to the extra comparisons.
+    } else {
+      if (TryPresorted(d, st, keys, num, buf, remaining_levels,
+                       mode == RecurseMode::kSort ? ~size_t{0} : k)) {
+        return;
+      }
+
+      SortSamples(d, st, buf);
+
+      // Not supported for key-value types because two 'keys' may be equivalent
+      // but not interchangeable (their values may differ).
+      if (HWY_UNLIKELY(!st.IsKV() &&
+                       PartitionIfTwoSamples(d, st, keys, num, buf))) {
+        return;
+      }
+
+      pivot = ChoosePivotByRank(d, st, buf);
     }
-    HWY_DASSERT(idx_second % st.LanesPerKey() == 0);
-    // Must capture the value before PartitionIfTwoKeys may overwrite it.
-    const Vec<D> second = st.SetKey(d, keys + idx_second);
-    MaybePrintVector(d, "pivot", pivot, 0, st.LanesPerKey());
-    MaybePrintVector(d, "second", second, 0, st.LanesPerKey());
-
-    Vec<D> third = Zero(d);
-    // Not supported for key-value types because two 'keys' may be equivalent
-    // but not interchangeable (their values may differ).
-    if (HWY_UNLIKELY(!st.IsKV() &&
-                     PartitionIfTwoKeys(d, st, pivot, keys, num, idx_second,
-                                        second, third, buf))) {
-      return;  // Done, skip recursion because each side has all-equal keys.
-    }
-
-    // We can no longer start scanning from idx_second because
-    // PartitionIfTwoKeys may have reordered keys.
-    pivot = ChoosePivotForEqualSamples(d, st, keys, num, buf, second, third,
-                                       result);
-    // If kNormal, `pivot` is very common but not the first/last. It is
-    // tempting to do a 3-way partition (to avoid moving the =pivot keys a
-    // second time), but that is a net loss due to the extra comparisons.
-  } else {
-    if (TryPresorted(d, st, keys, num, buf, remaining_levels,
-                     mode == RecurseMode::kSort ? ~size_t{0} : k)) {
-      return;
-    }
-
-    SortSamples(d, st, buf);
-
-    // Not supported for key-value types because two 'keys' may be equivalent
-    // but not interchangeable (their values may differ).
-    if (HWY_UNLIKELY(!st.IsKV() &&
-                     PartitionIfTwoSamples(d, st, keys, num, buf))) {
-      return;
-    }
-
-    pivot = ChoosePivotByRank(d, st, buf);
   }
 
   // Too many recursions. This is unlikely to happen because we select pivots

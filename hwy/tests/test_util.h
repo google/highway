@@ -19,6 +19,7 @@
 
 // Target-independent helper functions for use by *_test.cc.
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -299,6 +300,41 @@ HWY_INLINE bool CompareArraySimilarAndMaybeAbort(const T* expected,
   return num_mismatches;
 }
 }  // namespace internal
+
+namespace detail {
+HWY_TEST_DLLEXPORT void* AllocateGuardedTailBytes(size_t num_bytes,
+                                                  void** mapping,
+                                                  size_t* mapping_size);
+HWY_TEST_DLLEXPORT void FreeGuardedTailBytes(void* ptr, void* mapping,
+                                             size_t mapping_size);
+}  // namespace detail
+
+// Allocates `count` elements of `T` placed immediately before a PROT_NONE guard
+// page on Linux (falling back to AllocateAlignedBytes elsewhere) so any read or
+// write past `count` elements traps immediately.
+template <typename T>
+class GuardedTailArray {
+ public:
+  explicit GuardedTailArray(size_t count) {
+    ptr_ = static_cast<T*>(detail::AllocateGuardedTailBytes(
+        count * sizeof(T), &mapping_, &mapping_size_));
+    HWY_ASSERT(ptr_ != nullptr);
+  }
+  ~GuardedTailArray() {
+    detail::FreeGuardedTailBytes(ptr_, mapping_, mapping_size_);
+  }
+
+  GuardedTailArray(const GuardedTailArray&) = delete;
+  GuardedTailArray& operator=(const GuardedTailArray&) = delete;
+
+  T* get() const { return ptr_; }
+  T& operator[](size_t i) const { return ptr_[i]; }
+
+ private:
+  T* ptr_ = nullptr;
+  void* mapping_ = nullptr;
+  size_t mapping_size_ = 0;
+};
 
 // Compares with internally chosen tolerance (maximum L1 or relative error).
 template <typename T>

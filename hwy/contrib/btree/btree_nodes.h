@@ -392,23 +392,25 @@ static_assert(sizeof(MapLeafNode<int64_t, uint32_t>) ==
 // -----------------------------------------------------------------------------
 
 // Internal node storing separator keys and child pointers.
-// Padded to 256 bytes (32-bit) / 320 bytes (64-bit) to match TCMalloc's size
-// classes.
+// Padded to a 64-byte multiple (256/320 bytes on 64-bit, 192/256 bytes on
+// 32-bit) to match cache lines and TCMalloc's size classes.
 template <typename KeyT>
 struct alignas(64) InternalNode {
   using StorageKeyT = typename KeyCodec<KeyT>::StorageKey;
   static constexpr size_t kCapacity = 16;
   static constexpr size_t kMaxChildren = 17;
+  static constexpr size_t kUsedBytes = kCapacity * sizeof(StorageKeyT) +
+                                       kMaxChildren * sizeof(void*) +
+                                       sizeof(uint8_t);
+  static constexpr size_t kNodeBytes = (kUsedBytes + 63) & ~size_t{63};
+  static constexpr size_t kPaddingBytes = kNodeBytes - kUsedBytes;
 
   StorageKeyT keys[kCapacity];
   void* children[kMaxChildren];
   uint8_t num_keys = 0;
-  // Pad struct to exactly 256 bytes (32-bit keys: 64 + 136 + 1 + 55) or
-  // 320 bytes (64-bit keys: 128 + 136 + 1 + 55), both TCMalloc size classes.
-  // For 64-bit keys, We could have also padded to 288 bytes which is also a
-  // tcmalloc size class bin but alignas(64) rounds up to 320 anyway; so padding
-  // explicitly is better.
-  HWY_MEMBER_VAR_MAYBE_UNUSED uint8_t padding[55] = {};
+  // Pad struct explicitly to kNodeBytes (on 64-bit: 256 bytes for 32-bit keys,
+  // 320 bytes for 64-bit keys; on 32-bit: 192 bytes / 256 bytes).
+  HWY_MEMBER_VAR_MAYBE_UNUSED uint8_t padding[kPaddingBytes] = {};
 
   InternalNode() {
     // Unused key slots hold the maximum value so SIMD comparisons ignore them.
@@ -417,14 +419,20 @@ struct alignas(64) InternalNode {
   }
 };
 
-static_assert(sizeof(InternalNode<uint32_t>) == 256,
-              "InternalNode<uint32_t> must be exactly 256 bytes");
-static_assert(sizeof(InternalNode<int32_t>) == 256,
-              "InternalNode<int32_t> must be exactly 256 bytes");
-static_assert(sizeof(InternalNode<uint64_t>) == 320,
-              "InternalNode<uint64_t> must be exactly 320 bytes");
-static_assert(sizeof(InternalNode<int64_t>) == 320,
-              "InternalNode<int64_t> must be exactly 320 bytes");
+static_assert(sizeof(InternalNode<uint32_t>) ==
+                  (sizeof(void*) == 8 ? 256 : 192),
+              "InternalNode<uint32_t> must be 256 bytes (64-bit) or 192 bytes "
+              "(32-bit)");
+static_assert(sizeof(InternalNode<int32_t>) == (sizeof(void*) == 8 ? 256 : 192),
+              "InternalNode<int32_t> must be 256 bytes (64-bit) or 192 bytes "
+              "(32-bit)");
+static_assert(sizeof(InternalNode<uint64_t>) ==
+                  (sizeof(void*) == 8 ? 320 : 256),
+              "InternalNode<uint64_t> must be 320 bytes (64-bit) or 256 bytes "
+              "(32-bit)");
+static_assert(sizeof(InternalNode<int64_t>) == (sizeof(void*) == 8 ? 320 : 256),
+              "InternalNode<int64_t> must be 320 bytes (64-bit) or 256 bytes "
+              "(32-bit)");
 
 // Maximum possible B-Tree height on 64-bit architectures.
 // Internal nodes have capacity for 16 keys (17 children) and split 50/50.
@@ -447,6 +455,25 @@ template <typename Leaf>
 constexpr size_t kMaxLiveLeafKeys = HWY_MIN(Leaf::kMax8, size_t{256});
 
 // -----------------------------------------------------------------------------
+// Iterator Validation (Sanitizer Builds Only)
+// -----------------------------------------------------------------------------
+// Similar to ABSL_BTREE_ENABLE_GENERATIONS: enables O(1) stale-iterator and
+// cross-container iterator validation in whole-binary sanitizer builds (ODR-
+// safe across mixed optimization levels, zero bytes / zero cycles in -c opt
+// and fastbuild). Because this changes sizeof(BTreeState) (40B -> 48B) and
+// sizeof(const_iterator) (24B -> 40B) across precompiled dispatch libraries, it
+// cannot be directly overridden per-TU, and NDEBUG_SANITIZER (if used) must be
+// defined consistently across the entire binary.
+#ifdef HWY_BTREE_CHECK_ITERATORS
+#error HWY_BTREE_CHECK_ITERATORS cannot be directly set
+#elif (HWY_IS_ASAN || HWY_IS_HWASAN || HWY_IS_MSAN) && \
+    !defined(NDEBUG_SANITIZER)
+#define HWY_BTREE_CHECK_ITERATORS 1
+#else
+#define HWY_BTREE_CHECK_ITERATORS 0
+#endif
+
+// -----------------------------------------------------------------------------
 // BTreeState: Shared layout for public container and internal SIMD engine.
 template <typename KeyT,
           typename LeafT = LeafNode<typename KeyCodec<KeyT>::StorageKey>>
@@ -460,9 +487,48 @@ struct BTreeState {
   LeafT* last_leaf_ = nullptr;
   size_t tree_height_ = 0;
   size_t num_elements_ = 0;
-  size_t num_leaves_ = 0;
-  size_t num_internals_ = 0;
+#if HWY_BTREE_CHECK_ITERATORS
+  // Monotonic mutation counter (incremented on insert, erase, clear, move,
+  // assign, and swap) used to detect invalidated iterators.
+  size_t generation_ = 0;
+#endif
+
+  HWY_INLINE void BumpGeneration() {
+#if HWY_BTREE_CHECK_ITERATORS
+    ++generation_;
+#endif
+  }
+
+  HWY_INLINE size_t Generation() const {
+#if HWY_BTREE_CHECK_ITERATORS
+    return generation_;
+#else
+    return 0;
+#endif
+  }
+
+  HWY_INLINE void SetGeneration(size_t gen) {
+#if HWY_BTREE_CHECK_ITERATORS
+    generation_ = gen;
+#else
+    (void)gen;
+#endif
+  }
 };
+
+namespace detail {
+// Internal accessor so BTreeMap/BTreeSet tests can construct a const_iterator
+// bound to a tree's state without exposing a public raw `(leaf, slot, ...)`
+// constructor. (Target-scoped BTree dispatch implementations use
+// HWY_NAMESPACE::detail::BTreeIteratorAccess in btree-inl.h.)
+struct BTreeIteratorAccess {
+  template <typename TreeT, typename LeafPtrT>
+  static HWY_INLINE auto MakeConstIterator(const TreeT& tree HWY_LIFETIME_BOUND,
+                                           LeafPtrT leaf, size_t slot) {
+    return tree.MakeConstIterator(leaf, slot);
+  }
+};
+}  // namespace detail
 
 // -----------------------------------------------------------------------------
 // Key Decompression Primitives

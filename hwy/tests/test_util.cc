@@ -16,10 +16,17 @@
 
 #include "hwy/tests/test_util.h"
 
+#include <stdint.h>
 #include <stdio.h>
 
+#include "hwy/aligned_allocator.h"
 #include "hwy/base.h"
 #include "hwy/print.h"
+
+#if HWY_OS_LINUX
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace hwy {
 
@@ -112,6 +119,47 @@ HWY_TEST_DLLEXPORT void AssertArrayEqual(const TypeInfo& info,
       PrintMismatchAndAbort(info, expected_ptr, actual_ptr, target_name,
                             filename, line, i, N);
     }
+  }
+}
+
+HWY_TEST_DLLEXPORT void* AllocateGuardedTailBytes(size_t num_bytes,
+                                                  void** mapping,
+                                                  size_t* mapping_size) {
+  *mapping = nullptr;
+  *mapping_size = 0;
+#if HWY_OS_LINUX
+  const int64_t ps = static_cast<int64_t>(sysconf(_SC_PAGESIZE));
+  if (ps > 0 && num_bytes <= static_cast<size_t>(ps)) {
+    const size_t page_size = static_cast<size_t>(ps);
+    void* mem = mmap(nullptr, 2 * page_size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem != MAP_FAILED) {
+      if (mprotect(static_cast<uint8_t*>(mem) + page_size, page_size,
+                   PROT_NONE) == 0) {
+        *mapping = mem;
+        *mapping_size = 2 * page_size;
+        return static_cast<uint8_t*>(mem) + page_size - num_bytes;
+      }
+      (void)munmap(mem, 2 * page_size);
+    }
+  }
+#endif
+  return AllocateAlignedBytes(num_bytes, nullptr, nullptr);
+}
+
+HWY_TEST_DLLEXPORT void FreeGuardedTailBytes(void* ptr, void* mapping,
+                                             size_t mapping_size) {
+#if HWY_OS_LINUX
+  if (mapping != nullptr) {
+    (void)munmap(mapping, mapping_size);
+    return;
+  }
+#else
+  (void)mapping;
+  (void)mapping_size;
+#endif
+  if (ptr != nullptr) {
+    FreeAlignedBytes(ptr, nullptr, nullptr);
   }
 }
 

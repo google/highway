@@ -43,7 +43,7 @@ struct Path {
   explicit Path(const char* pathname) : path(pathname ? pathname : "") {}
   explicit Path(std::string pathname) : path(std::move(pathname)) {}
 
-  const char* c_str() const { return path.c_str(); }
+  const char* c_str() const HWY_LIFETIME_BOUND { return path.c_str(); }
   bool empty() const { return path.empty(); }
 
   // Returns at most about 48 characters (without splitting UTF-8 code points),

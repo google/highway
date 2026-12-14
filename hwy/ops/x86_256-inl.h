@@ -760,7 +760,7 @@ HWY_INLINE Vec256<T> PopulationCountImpl(hwy::SizeTag<8> /* tag */, Vec256<T> v)
 
 }  // namespace detail
 
-template <typename T>
+template <typename T, HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec256<T> PopulationCount(Vec256<T> v) {
   return detail::PopulationCountImpl(hwy::SizeTag<sizeof(T)>(), v);
 }
@@ -4629,76 +4629,88 @@ HWY_API Vec256<double> LoadU(D /* tag */, const double* HWY_RESTRICT p) {
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
                              const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm256_maskz_loadu_epi8(m.raw, p)};
+  return VFromD<D>{
+      _mm256_maskz_loadu_epi8(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D d,
                              const TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;  // for float16_t
-  return BitCast(d, VFromD<decltype(du)>{_mm256_maskz_loadu_epi16(m.raw, p)});
+  return BitCast(d, VFromD<decltype(du)>{_mm256_maskz_loadu_epi16(
+                        detail::PreventGccMaskFold(m).raw, p)});
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI32_D(D)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
                              const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm256_maskz_loadu_epi32(m.raw, p)};
+  return VFromD<D>{
+      _mm256_maskz_loadu_epi32(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI64_D(D)>
 HWY_API VFromD<D> MaskedLoad(MFromD<D> m, D /* tag */,
                              const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm256_maskz_loadu_epi64(m.raw, p)};
+  return VFromD<D>{
+      _mm256_maskz_loadu_epi64(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_F32_D(D)>
 HWY_API Vec256<float> MaskedLoad(Mask256<float> m, D /* tag */,
                                  const float* HWY_RESTRICT p) {
-  return Vec256<float>{_mm256_maskz_loadu_ps(m.raw, p)};
+  return Vec256<float>{
+      _mm256_maskz_loadu_ps(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_F64_D(D)>
 HWY_API Vec256<double> MaskedLoad(Mask256<double> m, D /* tag */,
                                   const double* HWY_RESTRICT p) {
-  return Vec256<double>{_mm256_maskz_loadu_pd(m.raw, p)};
+  return Vec256<double>{
+      _mm256_maskz_loadu_pd(detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
                                const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm256_mask_loadu_epi8(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm256_mask_loadu_epi8(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D d,
                                const TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;  // for float16_t
-  return BitCast(d, VFromD<decltype(du)>{
-                        _mm256_mask_loadu_epi16(BitCast(du, v).raw, m.raw, p)});
+  return BitCast(
+      d, VFromD<decltype(du)>{_mm256_mask_loadu_epi16(
+             BitCast(du, v).raw, detail::PreventGccMaskFold(m).raw, p)});
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI32_D(D)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
                                const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm256_mask_loadu_epi32(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm256_mask_loadu_epi32(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI64_D(D)>
 HWY_API VFromD<D> MaskedLoadOr(VFromD<D> v, MFromD<D> m, D /* tag */,
                                const TFromD<D>* HWY_RESTRICT p) {
-  return VFromD<D>{_mm256_mask_loadu_epi64(v.raw, m.raw, p)};
+  return VFromD<D>{
+      _mm256_mask_loadu_epi64(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_F32_D(D)>
 HWY_API Vec256<float> MaskedLoadOr(VFromD<D> v, Mask256<float> m, D /* tag */,
                                    const float* HWY_RESTRICT p) {
-  return Vec256<float>{_mm256_mask_loadu_ps(v.raw, m.raw, p)};
+  return Vec256<float>{
+      _mm256_mask_loadu_ps(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_F64_D(D)>
 HWY_API Vec256<double> MaskedLoadOr(VFromD<D> v, Mask256<double> m, D /* tag */,
                                     const double* HWY_RESTRICT p) {
-  return Vec256<double>{_mm256_mask_loadu_pd(v.raw, m.raw, p)};
+  return Vec256<double>{
+      _mm256_mask_loadu_pd(v.raw, detail::PreventGccMaskFold(m).raw, p)};
 }
 
 #else  //  AVX2
@@ -9031,7 +9043,7 @@ HWY_API VFromD<D> PromoteTo(D df32, Vec128<bfloat16_t> v) {
 
 // ================================================== CRYPTO
 
-#if !defined(HWY_DISABLE_PCLMUL_AES)
+#if HWY_NATIVE_AES
 
 HWY_API Vec256<uint8_t> AESRound(Vec256<uint8_t> state,
                                  Vec256<uint8_t> round_key) {
@@ -9144,7 +9156,7 @@ HWY_API Vec256<uint64_t> CLMulUpper(Vec256<uint64_t> a, Vec256<uint64_t> b) {
 #endif
 }
 
-#endif  // HWY_DISABLE_PCLMUL_AES
+#endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
 
@@ -10111,7 +10123,24 @@ HWY_API Mask256<T> SetAtOrBeforeFirst(Mask256<T> mask) {
 }
 #endif  // HWY_TARGET <= HWY_AVX3
 
-// ------------------------------ Reductions in generic_ops
+// ------------------------------ MinOfLanes/MaxOfLanes (u8, i8)
+
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI8_D(D)>
+HWY_API VFromD<D> MinOfLanes(D d, VFromD<D> v) {
+  const Half<decltype(d)> dh;
+  const VFromD<decltype(dh)> min =
+      MinOfLanes(dh, Min(LowerHalf(dh, v), UpperHalf(dh, v)));
+  return Combine(d, min, min);
+}
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI8_D(D)>
+HWY_API VFromD<D> MaxOfLanes(D d, VFromD<D> v) {
+  const Half<decltype(d)> dh;
+  const VFromD<decltype(dh)> max =
+      MaxOfLanes(dh, Max(LowerHalf(dh, v), UpperHalf(dh, v)));
+  return Combine(d, max, max);
+}
+
+// ------------------------------ Other reductions in generic_ops
 
 // ------------------------------ BitShuffle
 #if HWY_TARGET <= HWY_AVX3_DL

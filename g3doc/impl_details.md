@@ -125,7 +125,7 @@ we don't want to copy them into each target's implementation. Instead, we
 implement such functions in
 [generic_ops-inl.h](../hwy/ops/generic_ops-inl.h), which is included
 into every backend. To allow some targets to override these functions, we use
-the same per-target include guard mechanism, e.g. `HWY_NATIVE_AES`.
+the same per-target include guard mechanism, e.g. `HWY_NATIVE_POPCNT`.
 
 The functions there are typically templated on the vector and/or tag types. This
 is necessary because the vector type depends on the target. Although `Vec128` is

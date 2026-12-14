@@ -306,6 +306,28 @@ HWY_NOINLINE void TestAllType() {
   static_assert(IsSame<UnderlyingType<const Scoped&>, int8_t>(),
                 "UnderlyingType ignores cv/ref");
   static_assert(IsSame<UnderlyingType<int>, void>(), "non-enum is void");
+
+  struct StdLayout {
+    int a;
+    double b;
+  };
+  struct NonStdLayout {
+    virtual ~NonStdLayout() = default;
+    int a = 0;
+  };
+  struct MixedAccess {
+   public:
+    int a = 0;
+    int GetB() const { return b_; }
+
+   private:
+    int b_ = 0;
+  };
+  static_assert(IsStandardLayout<int>() && IsStandardLayout<StdLayout>(),
+                "IsStandardLayout");
+  static_assert(
+      !IsStandardLayout<NonStdLayout>() && !IsStandardLayout<MixedAccess>(),
+      "!IsStandardLayout");
 }
 
 struct TestIsSame {
@@ -1012,12 +1034,10 @@ HWY_NOINLINE void TestAllNativeFromLittleEndian() {
 
   HWY_ASSERT_EQ(static_cast<int8_t>(86),
                 NativeFromLittleEndian(static_cast<int8_t>(86 ^ i64_zero)));
-  HWY_ASSERT_EQ(
-      static_cast<int8_t>(26u),
-      NativeFromLittleEndian(static_cast<uint8_t>(26u ^ u64_zero)));
-  HWY_ASSERT_EQ(
-      static_cast<int16_t>(HWY_IS_LITTLE_ENDIAN ? 11149 : -29397),
-      NativeFromLittleEndian(static_cast<int16_t>(11149 ^ i64_zero)));
+  HWY_ASSERT_EQ(static_cast<int8_t>(26u),
+                NativeFromLittleEndian(static_cast<uint8_t>(26u ^ u64_zero)));
+  HWY_ASSERT_EQ(static_cast<int16_t>(HWY_IS_LITTLE_ENDIAN ? 11149 : -29397),
+                NativeFromLittleEndian(static_cast<int16_t>(11149 ^ i64_zero)));
   HWY_ASSERT_EQ(
       static_cast<uint16_t>(HWY_IS_LITTLE_ENDIAN ? 11604u : 21549u),
       NativeFromLittleEndian(static_cast<uint16_t>(11604u ^ u64_zero)));
@@ -1316,7 +1336,8 @@ struct TestSpecialFloat {
 
   // The emulated scalar operators (value ctor, unary minus, ++/--) are provided
   // when the special float lacks a native type. When a native type exists they
-  // are only available if the native operators are (HWY_HAVE_SCALAR_*_OPERATORS).
+  // are only available if the native operators are
+  // (HWY_HAVE_SCALAR_*_OPERATORS).
   template <class T>
   static constexpr bool EnableSpecialFloatScalarOpsTest() {
     return (hwy::IsSame<T, float16_t>() &&
@@ -1332,17 +1353,18 @@ struct TestSpecialFloat {
   template <class T,
             hwy::EnableIf<EnableSpecialFloatScalarOpsTest<T>()>* = nullptr>
   static HWY_NOINLINE void TestSpecialFloatScalarOps(T /*unused*/) {
-    HWY_ASSERT_EQ(2.0f, ConvertScalarTo<float>(T(2)));    // value ctor from int
-    HWY_ASSERT_EQ(2.5f, ConvertScalarTo<float>(T(2.5)));  // value ctor from double
+    HWY_ASSERT_EQ(2.0f, ConvertScalarTo<float>(T(2)));  // value ctor from int
+    HWY_ASSERT_EQ(2.5f,
+                  ConvertScalarTo<float>(T(2.5)));  // value ctor from double
     HWY_ASSERT_EQ(-3.0f, ConvertScalarTo<float>(-T(3)));  // unary minus
     // Start from a value the compiler cannot predict, then PreventElision on
     // the result so the increment/decrement is not optimized away.
-    T inc = T(Unpredictable1());  // == 1
-    ++inc;                        // 2
+    T inc = T(Unpredictable1());                       // == 1
+    ++inc;                                             // 2
     HWY_ASSERT_EQ(2.0f, ConvertScalarTo<float>(inc));  // pre-increment
     PreventElision(inc);
-    T dec = T(Unpredictable1());  // == 1
-    --dec;                        // 0
+    T dec = T(Unpredictable1());                       // == 1
+    --dec;                                             // 0
     HWY_ASSERT_EQ(0.0f, ConvertScalarTo<float>(dec));  // pre-decrement
     PreventElision(dec);
   }
@@ -1407,6 +1429,93 @@ HWY_NOINLINE void TestAllSpecialFloat() {
   TestSpecialFloat test;
   test(float16_t());
   test(bfloat16_t());
+}
+
+// Exercises HWY_UNSAFE_BUFFERS* with the build's default diagnostic settings
+// (including when -Wunsafe-buffer-usage is disabled).
+template <typename T>
+HWY_NOINLINE T UnsafeBuffersDefault(T* buf, size_t offset) {
+  // SAFETY: Caller passes a 4-element array and `offset` == 1.
+  T* p1 = HWY_UNSAFE_BUFFERS(buf + offset);
+  // SAFETY: `offset` == 1 < 4, so `buf[offset]` is in bounds.
+  HWY_UNSAFE_BUFFERS(buf[offset] = T{11};)
+
+  T* p2 = buf;
+  // SAFETY: `offset` == 1 < 4, so `p2 + offset` is in bounds.
+  HWY_UNSAFE_BUFFERS(p2 += offset;)
+  *p2 += T{1};
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p3[0]` and `p3[1]` are in bounds.
+  HWY_UNSAFE_BUFFERS(T* p3 = buf + offset + 1; T a = T{20}, b = T{2};
+                     p3[0] = a + b; p3[1] = T{30};)
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p4[1]` (`buf[3]`) is in bounds.
+  HWY_UNSAFE_BUFFERS_BEGIN
+  T* p4 = buf + offset + 1;
+  p4[1] += T{3};
+  HWY_UNSAFE_BUFFERS_END
+  // `p4` remains in scope after HWY_UNSAFE_BUFFERS_END.
+  // SAFETY: `p4` points to `buf[2]`, so `p4[1]` (`buf[3]`) is in bounds.
+  return *p1 + HWY_UNSAFE_BUFFERS(p4[1]);
+}
+
+// Forces -Wunsafe-buffer-usage on (overriding warning suppression mappings) so
+// this fails to compile if HWY_UNSAFE_BUFFERS* stops suppressing.
+#if HWY_COMPILER_CLANG >= 1700 && defined(__has_warning)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wunsafe-buffer-usage"
+#define HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#endif
+#endif
+
+template <typename T>
+HWY_NOINLINE T UnsafeBuffersEnforced(T* buf, size_t offset) {
+  // SAFETY: Caller passes a 4-element array and `offset` == 1.
+  T* p1 = HWY_UNSAFE_BUFFERS(buf + offset);
+  // SAFETY: `offset` == 1 < 4, so `buf[offset]` is in bounds.
+  HWY_UNSAFE_BUFFERS(buf[offset] = T{11};)
+
+  T* p2 = buf;
+  // SAFETY: `offset` == 1 < 4, so `p2 + offset` is in bounds.
+  HWY_UNSAFE_BUFFERS(p2 += offset;)
+  *p2 += T{1};
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p3[0]` and `p3[1]` are in bounds.
+  HWY_UNSAFE_BUFFERS(T* p3 = buf + offset + 1; T a = T{20}, b = T{2};
+                     p3[0] = a + b; p3[1] = T{30};)
+
+  // SAFETY: `offset + 1` == 2 < 4, so `p4[1]` (`buf[3]`) is in bounds.
+  HWY_UNSAFE_BUFFERS_BEGIN
+  T* p4 = buf + offset + 1;
+  p4[1] += T{3};
+  HWY_UNSAFE_BUFFERS_END
+  // `p4` remains in scope after HWY_UNSAFE_BUFFERS_END.
+  // SAFETY: `p4` points to `buf[2]`, so `p4[1]` (`buf[3]`) is in bounds.
+  return *p1 + HWY_UNSAFE_BUFFERS(p4[1]);
+}
+
+#ifdef HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#pragma clang diagnostic pop
+#undef HWY_TEST_POP_UNSAFE_BUFFERS_DIAG
+#endif
+
+HWY_NOINLINE void TestAllUnsafeBuffers() {
+  const size_t offset = static_cast<size_t>(Unpredictable1());
+  {
+    int buf[4] = {0, 0, 0, 0};
+    HWY_ASSERT_EQ(45, UnsafeBuffersDefault(buf, offset));
+    HWY_ASSERT_EQ(12, buf[1]);
+    HWY_ASSERT_EQ(22, buf[2]);
+    HWY_ASSERT_EQ(33, buf[3]);
+  }
+  {
+    int buf[4] = {0, 0, 0, 0};
+    HWY_ASSERT_EQ(45, UnsafeBuffersEnforced(buf, offset));
+    HWY_ASSERT_EQ(12, buf[1]);
+    HWY_ASSERT_EQ(22, buf[2]);
+    HWY_ASSERT_EQ(33, buf[3]);
+  }
 }
 
 }  // namespace
@@ -1480,8 +1589,8 @@ TEST(BaseDeathTest, SafeAddOverflow) {
       "SumFits");
   ASSERT_DEATH(
       {
-        const int64_t unused = SafeAdd<int64_t>(
-            static_cast<uint64_t>(LimitsMax<int64_t>()), one);
+        const int64_t unused =
+            SafeAdd<int64_t>(static_cast<uint64_t>(LimitsMax<int64_t>()), one);
         (void)unused;
       },
       "SumFits");
@@ -1508,6 +1617,7 @@ HWY_EXPORT_AND_TEST_P(BaseTest, TestAllScalarByteSwap);
 HWY_EXPORT_AND_TEST_P(BaseTest, TestAllNativeFromLittleEndian);
 HWY_EXPORT_AND_TEST_P(BaseTest, TestAllScalarLoadStoreULittleEndian);
 HWY_EXPORT_AND_TEST_P(BaseTest, TestAllSpecialFloat);
+HWY_EXPORT_AND_TEST_P(BaseTest, TestAllUnsafeBuffers);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy

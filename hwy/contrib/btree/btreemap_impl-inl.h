@@ -58,15 +58,19 @@
 HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
+namespace {
 
 static_assert(
     !IsSigned<BTREE_KEY_T>(),
     "BTREE_KEY_T must be an unsigned StorageKeyT (uint32_t or uint64_t)");
 
+using TreeLeaf = hwy::MapLeafNode<BTREE_KEY_T, BTREE_VALUE_T>;
+using TreeState = hwy::BTreeState<BTREE_KEY_T, TreeLeaf>;
+
+#if HWY_TARGET != HWY_SCALAR
+
 using TreeEngine =
     HWY_NAMESPACE::BTree<HWY_NAMESPACE::MapTraits<BTREE_KEY_T, BTREE_VALUE_T>>;
-using TreeState = typename TreeEngine::State;
-using TreeLeaf = typename TreeEngine::Leaf;
 
 static_assert(
     sizeof(typename TreeEngine::const_iterator) ==
@@ -78,6 +82,10 @@ static_assert(
         alignof(
             typename hwy::BTreeMap<BTREE_KEY_T, BTREE_VALUE_T>::const_iterator),
     "TreeEngine::const_iterator must match BTreeMap::const_iterator alignment");
+static_assert(hwy::IsStandardLayout<typename TreeEngine::const_iterator>() &&
+                  hwy::IsStandardLayout<typename hwy::BTreeMap<
+                      BTREE_KEY_T, BTREE_VALUE_T>::const_iterator>(),
+              "BTreeMap const_iterator types must be standard layout");
 
 // The *Impl functions below wrap a short-lived engine adapter around the
 // BTreeMap's state and run the corresponding engine operation on it. Engine
@@ -149,15 +157,18 @@ std::pair<const TreeLeaf*, size_t> MapFindImpl(const TreeState* state,
 
 const BTREE_VALUE_T* MapFindValueImpl(const TreeState* state, BTREE_KEY_T key) {
   TreeEngine tree(const_cast<TreeState*>(state));
-  return tree.FindValue(key);
+  auto it = tree.find(key);
+  return it.leaf() != nullptr ? it.leaf()->Values() + it.slot() : nullptr;
 }
 
-void MapInsertImpl(TreeState* state, BTREE_KEY_T key,
-                   const BTREE_VALUE_T& value, bool assign_if_exists,
-                   TreeLeaf** out_leaf, size_t* out_slot, bool* out_inserted) {
+void MapInsertImpl(TreeState* state, BTREE_KEY_T key, const void* value,
+                   bool assign_if_exists, TreeLeaf** out_leaf, size_t* out_slot,
+                   bool* out_inserted) {
   TreeEngine tree(state);
-  auto res = assign_if_exists ? tree.insert_or_assign(key, value)
-                              : tree.insert(key, value);
+  BTREE_VALUE_T val;
+  CopyBytes<sizeof(BTREE_VALUE_T)>(value, &val);
+  auto res = assign_if_exists ? tree.insert_or_assign(key, val)
+                              : tree.insert(key, val);
   *out_leaf = res.first.leaf();
   *out_slot = res.first.slot();
   *out_inserted = res.second;
@@ -165,11 +176,14 @@ void MapInsertImpl(TreeState* state, BTREE_KEY_T key,
 
 std::pair<TreeLeaf*, size_t> MapInsertHintImpl(
     TreeState* state, const TreeLeaf* hint_leaf, size_t hint_slot,
-    BTREE_KEY_T key, BTREE_VALUE_T value, bool assign_if_exists) {
+    BTREE_KEY_T key, const void* value, bool assign_if_exists) {
   TreeEngine tree(state);
-  typename TreeEngine::const_iterator hint(hint_leaf, hint_slot);
-  auto it = assign_if_exists ? tree.insert_or_assign(hint, key, value)
-                             : tree.insert(hint, key, value);
+  BTREE_VALUE_T val;
+  CopyBytes<sizeof(BTREE_VALUE_T)>(value, &val);
+  auto hint = detail::BTreeIteratorAccess::MakeConstIterator(tree, hint_leaf,
+                                                             hint_slot);
+  auto it = assign_if_exists ? tree.insert_or_assign(hint, key, val)
+                             : tree.insert(hint, key, val);
   return {it.leaf(), it.slot()};
 }
 
@@ -181,7 +195,8 @@ void MapEraseImpl(TreeState* state, BTREE_KEY_T key, size_t* out_erased) {
 void MapEraseIterImpl(TreeState* state, const TreeLeaf* leaf, size_t slot,
                       TreeLeaf** out_leaf, size_t* out_slot) {
   TreeEngine tree(state);
-  auto it = tree.erase(typename TreeEngine::const_iterator(leaf, slot));
+  auto pos = detail::BTreeIteratorAccess::MakeConstIterator(tree, leaf, slot);
+  auto it = tree.erase(pos);
   *out_leaf = it.leaf();
   *out_slot = it.slot();
 }
@@ -220,6 +235,81 @@ void MapLookupBatchImpl(const TreeState* state,
                    out_found, sign_mask);
 }
 
+#else  // HWY_TARGET == HWY_SCALAR
+
+void MapClearImpl(TreeState*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapCopyConstructImpl(TreeState*, const TreeState*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapCopyAssignImpl(TreeState*, const TreeState*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapMoveAssignImpl(TreeState*, TreeState*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapMoveConstructImpl(TreeState*, TreeState*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapBuildImpl(const BTREE_KEY_T* HWY_RESTRICT, const void* HWY_RESTRICT,
+                  size_t, float, BTREE_KEY_T, TreeState*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+bool MapContainsImpl(const TreeState*, BTREE_KEY_T) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+std::pair<const TreeLeaf*, size_t> MapLowerBoundImpl(const TreeState*,
+                                                     BTREE_KEY_T) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+std::pair<const TreeLeaf*, size_t> MapUpperBoundImpl(const TreeState*,
+                                                     BTREE_KEY_T) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+std::pair<const TreeLeaf*, size_t> MapFindImpl(const TreeState*, BTREE_KEY_T) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+const BTREE_VALUE_T* MapFindValueImpl(const TreeState*, BTREE_KEY_T) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapInsertImpl(TreeState*, BTREE_KEY_T, const void*, bool, TreeLeaf**,
+                   size_t*, bool*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+std::pair<TreeLeaf*, size_t> MapInsertHintImpl(TreeState*, const TreeLeaf*,
+                                               size_t, BTREE_KEY_T, const void*,
+                                               bool) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapEraseImpl(TreeState*, BTREE_KEY_T, size_t*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapEraseIterImpl(TreeState*, const TreeLeaf*, size_t, TreeLeaf**,
+                      size_t*) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapContainsBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT,
+                          size_t, BTREE_KEY_T, bool* HWY_RESTRICT) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapFindBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT, size_t,
+                      BTREE_KEY_T, void* HWY_RESTRICT) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapLowerBoundBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT,
+                            size_t, BTREE_KEY_T, void* HWY_RESTRICT) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+void MapLookupBatchImpl(const TreeState*, const BTREE_KEY_T* HWY_RESTRICT,
+                        size_t, BTREE_KEY_T, void* HWY_RESTRICT,
+                        bool* HWY_RESTRICT) {
+  HWY_ABORT("BTreeMap is not supported on HWY_SCALAR");
+}
+
+#endif  // HWY_TARGET != HWY_SCALAR
+
+}  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
 }  // namespace hwy
@@ -253,8 +343,8 @@ HWY_EXPORT(MapEraseIterImpl);
 // Defines the dynamic dispatch entry points for MapDispatch<StorageKeyT,
 // StorageValueT>. StorageKeyT and StorageValueT are each strictly uint32_t or
 // uint64_t; user-facing BTreeMap<KeyT, ValueT> delegates to these
-// implementations via KeyCodec<KeyT>::ToStorage, kSignMask, BitCastScalar, and
-// pointer reinterpretation.
+// implementations via KeyCodec<KeyT>::ToStorage, kSignMask, opaque `void*`
+// value pointers, and pointer reinterpretation.
 namespace detail {
 
 void MapDispatch<BTREE_KEY_T, BTREE_VALUE_T>::Clear(State* state) {
@@ -322,7 +412,7 @@ std::pair<
     std::pair<typename MapDispatch<BTREE_KEY_T, BTREE_VALUE_T>::Leaf*, size_t>,
     bool>
 MapDispatch<BTREE_KEY_T, BTREE_VALUE_T>::Insert(State* state, BTREE_KEY_T key,
-                                                BTREE_VALUE_T value,
+                                                const void* value,
                                                 bool assign_if_exists) {
   Leaf* leaf = nullptr;
   size_t slot = 0;
@@ -335,7 +425,7 @@ MapDispatch<BTREE_KEY_T, BTREE_VALUE_T>::Insert(State* state, BTREE_KEY_T key,
 std::pair<typename MapDispatch<BTREE_KEY_T, BTREE_VALUE_T>::Leaf*, size_t>
 MapDispatch<BTREE_KEY_T, BTREE_VALUE_T>::InsertHint(
     State* state, const Leaf* hint_leaf, size_t hint_slot, BTREE_KEY_T key,
-    BTREE_VALUE_T value, bool assign_if_exists) {
+    const void* value, bool assign_if_exists) {
   return HWY_DYNAMIC_DISPATCH(MapInsertHintImpl)(state, hint_leaf, hint_slot,
                                                  key, value, assign_if_exists);
 }

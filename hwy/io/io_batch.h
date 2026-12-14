@@ -112,7 +112,7 @@ class IOBatch {
   uint64_t NextOffset() const {
     return SafeAdd<uint64_t>(offset_, total_bytes_);
   }
-  IOSpans Spans() const {
+  IOSpans Spans() const HWY_LIFETIME_BOUND {
     return IOSpans(Span<const IOSpan>(spans_.data(), spans_.size()),
                    total_bytes_);
   }

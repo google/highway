@@ -18,17 +18,21 @@
 #define HIGHWAY_HWY_CONTRIB_THREAD_POOL_FUTEX_H_
 
 // Keyed event (futex): kernel queue of blocked threads, identified by the
-// address of an atomic u32 called `current` within the same process (do NOT
-// use with shared-memory mappings).
+// address of an atomic u32. `BlockUntilDifferent` and `WakeAll` are
+// process-private (do NOT use with shared-memory mappings); `FutexWaitOnce`,
+// `FutexWaitUntilOnce`, `FutexWake`, and `FutexSwapOnce` accept
+// `FutexScope::kShared` for cross-process shared memory (Linux).
 //
 // Futex equivalents: https://outerproduct.net/futex-dictionary.html; we
 // support Linux/Emscripten/FreeBSD/OpenBSD/Apple/Windows and C++20
 // std::atomic::wait, plus a NanoSleep fallback.
 
+#include <stdint.h>
 #include <time.h>
 
+#include <algorithm>  // std::clamp
 #include <atomic>
-#include <climits>  // INT_MAX
+#include <climits>  // INT_MAX, LONG_MAX, LONG_MIN
 
 #include "hwy/base.h"
 
@@ -64,17 +68,45 @@
 #include <unistd.h>
 // Android may not declare these:
 #ifndef SYS_futex
-#ifdef SYS_futex_time64  // 32-bit with 64-bit time_t
-#define SYS_futex SYS_futex_time64
-#else
+#ifdef __NR_futex
 #define SYS_futex __NR_futex
-#endif  // SYS_futex_time64
+#elif defined(SYS_futex_time64)  // 32-bit with 64-bit time_t (e.g. riscv32)
+#define SYS_futex SYS_futex_time64
+#define HWY_FUTEX_USES_TIME64 1
+#elif defined(__NR_futex_time64)
+#define SYS_futex __NR_futex_time64
+#define HWY_FUTEX_USES_TIME64 1
+#endif
 #endif  // SYS_futex
+#ifndef HWY_FUTEX_USES_TIME64
+#if defined(SYS_futex_time64) && (SYS_futex == SYS_futex_time64)
+#define HWY_FUTEX_USES_TIME64 1
+#elif defined(__NR_futex_time64) && (SYS_futex == __NR_futex_time64)
+#define HWY_FUTEX_USES_TIME64 1
+#else
+#define HWY_FUTEX_USES_TIME64 0
+#endif
+#endif  // HWY_FUTEX_USES_TIME64
+#ifndef FUTEX_PRIVATE_FLAG
+#define FUTEX_PRIVATE_FLAG 128
+#endif
 #ifndef FUTEX_WAIT_PRIVATE
-#define FUTEX_WAIT_PRIVATE (FUTEX_WAIT | 128)
+#define FUTEX_WAIT_PRIVATE (FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
 #endif
 #ifndef FUTEX_WAKE_PRIVATE
-#define FUTEX_WAKE_PRIVATE (FUTEX_WAKE | 128)
+#define FUTEX_WAKE_PRIVATE (FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+#endif
+#ifndef FUTEX_WAIT_BITSET
+#define FUTEX_WAIT_BITSET 9
+#endif
+#ifndef FUTEX_WAIT_BITSET_PRIVATE
+#define FUTEX_WAIT_BITSET_PRIVATE (FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG)
+#endif
+#ifndef FUTEX_CLOCK_REALTIME
+#define FUTEX_CLOCK_REALTIME 256
+#endif
+#ifndef FUTEX_BITSET_MATCH_ANY
+#define FUTEX_BITSET_MATCH_ANY 0xffffffffU
 #endif
 
 #elif HWY_OS_FREEBSD && !defined(HWY_DISABLE_FUTEX)
@@ -83,8 +115,8 @@
 #include <sys/umtx.h>
 
 #elif HWY_OS_OPENBSD && !defined(HWY_DISABLE_FUTEX)
-#include <sys/time.h>
 #include <sys/futex.h>
+#include <sys/time.h>
 
 #elif HWY_OS_APPLE && !defined(HWY_DISABLE_FUTEX)
 // These are private APIs, so add an opt-out.
@@ -146,6 +178,121 @@ static inline bool NanoSleep(uint64_t ns) {
 #endif
 }
 
+#if HWY_OS_LINUX && !HWY_ARCH_WASM
+namespace detail {
+
+// Low-level Linux SYS_futex wrappers returning >= 0 on success or -errno on
+// error. Uses inlined raw syscalls on LP64 x86_64 and AArch64 (outside
+// sanitizers) to avoid glibc syscall(3) call/variadic/TLS-errno overhead and
+// preserve caller errno; falls back to libc syscall() elsewhere and under
+// sanitizers.
+#if !HWY_IS_SANITIZER && (defined(__GNUC__) || defined(__clang__)) && \
+    !defined(__ILP32__) && defined(__x86_64__)
+HWY_INLINE intptr_t FutexSyscall3(intptr_t a1, intptr_t a2, intptr_t a3) {
+  intptr_t ret = SYS_futex;
+  __asm__ volatile("syscall"
+                   : "+a"(ret)
+                   : "D"(a1), "S"(a2), "d"(a3)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+HWY_INLINE intptr_t FutexSyscall4(intptr_t a1, intptr_t a2, intptr_t a3,
+                                  intptr_t a4) {
+  intptr_t ret = SYS_futex;
+  register intptr_t r10 __asm__("r10") = a4;
+  __asm__ volatile("syscall"
+                   : "+a"(ret)
+                   : "D"(a1), "S"(a2), "d"(a3), "r"(r10)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+
+HWY_INLINE intptr_t FutexSyscall6(intptr_t a1, intptr_t a2, intptr_t a3,
+                                  intptr_t a4, intptr_t a5, intptr_t a6) {
+  intptr_t ret = SYS_futex;
+  register intptr_t r10 __asm__("r10") = a4;
+  register intptr_t r8 __asm__("r8") = a5;
+  register intptr_t r9 __asm__("r9") = a6;
+  __asm__ volatile("syscall"
+                   : "+a"(ret)
+                   : "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+                   : "rcx", "r11", "memory");
+  return ret;
+}
+#elif !HWY_IS_SANITIZER && (defined(__GNUC__) || defined(__clang__)) && \
+    !defined(__ILP32__) && defined(__aarch64__)
+HWY_INLINE intptr_t FutexSyscall3(intptr_t a1, intptr_t a2, intptr_t a3) {
+  register intptr_t x8 __asm__("x8") = SYS_futex;
+  register intptr_t x0 __asm__("x0") = a1;
+  register intptr_t x1 __asm__("x1") = a2;
+  register intptr_t x2 __asm__("x2") = a3;
+  __asm__ volatile("svc #0"
+                   : "+r"(x0)
+                   : "r"(x8), "r"(x1), "r"(x2)
+                   : "memory", "cc");
+  return x0;
+}
+
+HWY_INLINE intptr_t FutexSyscall4(intptr_t a1, intptr_t a2, intptr_t a3,
+                                  intptr_t a4) {
+  register intptr_t x8 __asm__("x8") = SYS_futex;
+  register intptr_t x0 __asm__("x0") = a1;
+  register intptr_t x1 __asm__("x1") = a2;
+  register intptr_t x2 __asm__("x2") = a3;
+  register intptr_t x3 __asm__("x3") = a4;
+  __asm__ volatile("svc #0"
+                   : "+r"(x0)
+                   : "r"(x8), "r"(x1), "r"(x2), "r"(x3)
+                   : "memory", "cc");
+  return x0;
+}
+
+HWY_INLINE intptr_t FutexSyscall6(intptr_t a1, intptr_t a2, intptr_t a3,
+                                  intptr_t a4, intptr_t a5, intptr_t a6) {
+  register intptr_t x8 __asm__("x8") = SYS_futex;
+  register intptr_t x0 __asm__("x0") = a1;
+  register intptr_t x1 __asm__("x1") = a2;
+  register intptr_t x2 __asm__("x2") = a3;
+  register intptr_t x3 __asm__("x3") = a4;
+  register intptr_t x4 __asm__("x4") = a5;
+  register intptr_t x5 __asm__("x5") = a6;
+  __asm__ volatile("svc #0"
+                   : "+r"(x0)
+                   : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                   : "memory", "cc");
+  return x0;
+}
+#else
+HWY_INLINE intptr_t FutexSyscall3(intptr_t a1, intptr_t a2, intptr_t a3) {
+  const long ret =  // NOLINT(runtime/int)
+      syscall(SYS_futex, a1, a2, a3, static_cast<intptr_t>(0),
+              static_cast<intptr_t>(0), static_cast<intptr_t>(0));
+  return HWY_UNLIKELY(ret < 0) ? -static_cast<intptr_t>(errno)
+                               : static_cast<intptr_t>(ret);
+}
+
+HWY_INLINE intptr_t FutexSyscall4(intptr_t a1, intptr_t a2, intptr_t a3,
+                                  intptr_t a4) {
+  const long ret =  // NOLINT(runtime/int)
+      syscall(SYS_futex, a1, a2, a3, a4, static_cast<intptr_t>(0),
+              static_cast<intptr_t>(0));
+  return HWY_UNLIKELY(ret < 0) ? -static_cast<intptr_t>(errno)
+                               : static_cast<intptr_t>(ret);
+}
+
+HWY_INLINE intptr_t FutexSyscall6(intptr_t a1, intptr_t a2, intptr_t a3,
+                                  intptr_t a4, intptr_t a5, intptr_t a6) {
+  const long ret =  // NOLINT(runtime/int)
+      syscall(SYS_futex, a1, a2, a3, a4, a5, a6);
+  return HWY_UNLIKELY(ret < 0) ? -static_cast<intptr_t>(errno)
+                               : static_cast<intptr_t>(ret);
+}
+#endif
+
+}  // namespace detail
+#endif  // HWY_OS_LINUX && !HWY_ARCH_WASM
+
 // Waits until `current != prev` and returns the new value. May return
 // immediately if `current` already changed, or after blocking and waking.
 static inline uint32_t BlockUntilDifferent(
@@ -167,19 +314,19 @@ static inline uint32_t BlockUntilDifferent(
 
 #elif HWY_OS_LINUX
   // Safe to cast because std::atomic is a standard layout type.
-  const uint32_t* address = reinterpret_cast<const uint32_t*>(&current);
+  const intptr_t address = reinterpret_cast<intptr_t>(&current);
   // _PRIVATE requires this only be used in the same process, and avoids
   // virtual->physical lookups and atomic reference counting.
   const int op = FUTEX_WAIT_PRIVATE;
+  const intptr_t val = static_cast<intptr_t>(static_cast<uintptr_t>(prev));
   for (;;) {
     const uint32_t next = current.load(acq);
     if (next != prev) return next;
-    // timeout=null may prevent interrupts via signal. No lvalue because
-    // the timespec type is only standardized since C++17 or C11.
-    const auto ret = syscall(SYS_futex, address, op, prev, nullptr, nullptr, 0);
-    if (ret == -1) {
-      HWY_DASSERT(errno == EAGAIN);  // otherwise an actual error
-    }
+    // timeout=0 (null): wait indefinitely; may still return -EINTR if
+    // interrupted by a signal handler installed without SA_RESTART.
+    const intptr_t ret = detail::FutexSyscall4(address, op, val, 0);
+    HWY_DASSERT(ret == 0 || ret == -EAGAIN || ret == -EINTR);
+    (void)ret;
   }
 
 #elif HWY_OS_FREEBSD && !defined(HWY_DISABLE_FUTEX)
@@ -197,9 +344,8 @@ static inline uint32_t BlockUntilDifferent(
 
 #elif HWY_OS_OPENBSD && !defined(HWY_DISABLE_FUTEX)
   // Safe to cast because std::atomic is a standard layout type.
-  volatile uint32_t* address =
-      const_cast<volatile uint32_t*>(
-          reinterpret_cast<const volatile uint32_t*>(&current));
+  volatile uint32_t* address = const_cast<volatile uint32_t*>(
+      reinterpret_cast<const volatile uint32_t*>(&current));
   // _PRIVATE requires this only be used in the same process, and avoids
   // virtual->physical lookups.
   const int op = FUTEX_WAIT_PRIVATE;
@@ -207,11 +353,10 @@ static inline uint32_t BlockUntilDifferent(
     const uint32_t next = current.load(acq);
     if (next != prev) return next;
     // timeout=nullptr means wait indefinitely.
-    const int ret = futex(address, op, static_cast<int>(prev),
-                          nullptr, nullptr);
+    const int ret =
+        futex(address, op, static_cast<int>(prev), nullptr, nullptr);
     if (ret == -1) {
-      HWY_DASSERT(errno == EAGAIN || errno == EINTR ||
-                  errno == ECANCELED);
+      HWY_DASSERT(errno == EAGAIN || errno == EINTR || errno == ECANCELED);
     }
   }
 
@@ -270,17 +415,17 @@ static inline void WakeAll(std::atomic<uint32_t>& current) {
 
 #elif HWY_OS_LINUX
   // Safe to cast because std::atomic is a standard layout type.
-  uint32_t* address = reinterpret_cast<uint32_t*>(&current);
+  const intptr_t address = reinterpret_cast<intptr_t>(&current);
   const int max_to_wake = INT_MAX;  // actually signed
-  const auto ret = syscall(SYS_futex, address, FUTEX_WAKE_PRIVATE, max_to_wake,
-                           nullptr, nullptr, 0);
+  const intptr_t ret =
+      detail::FutexSyscall3(address, FUTEX_WAKE_PRIVATE, max_to_wake);
   HWY_DASSERT(ret >= 0);  // number woken
   (void)ret;
 
 #elif HWY_OS_FREEBSD && !defined(HWY_DISABLE_FUTEX)
   void* address = static_cast<void*>(&current);
-  const int ret = _umtx_op(address, UMTX_OP_WAKE_PRIVATE, INT_MAX, nullptr,
-                           nullptr);
+  const int ret =
+      _umtx_op(address, UMTX_OP_WAKE_PRIVATE, INT_MAX, nullptr, nullptr);
   HWY_DASSERT(ret >= 0);
   (void)ret;
 
@@ -288,8 +433,8 @@ static inline void WakeAll(std::atomic<uint32_t>& current) {
   // Safe to cast because std::atomic is a standard layout type.
   volatile uint32_t* address = reinterpret_cast<volatile uint32_t*>(&current);
   const int max_to_wake = INT_MAX;  // actually signed
-  const int ret = futex(address, FUTEX_WAKE_PRIVATE, max_to_wake, nullptr,
-                        nullptr);
+  const int ret =
+      futex(address, FUTEX_WAKE_PRIVATE, max_to_wake, nullptr, nullptr);
   HWY_DASSERT(ret >= 0);  // number woken
   (void)ret;
 
@@ -313,6 +458,234 @@ static inline void WakeAll(std::atomic<uint32_t>& current) {
 #error "Logic error, should have reached HWY_FUTEX_SLEEP"
 #endif
 }  // WakeAll
+
+// Scope of a futex address: process-private (faster, same address space only)
+// or shared across processes (e.g., memfd / MAP_SHARED).
+enum class FutexScope : uint8_t { kPrivate, kShared };
+
+// Clock domain for absolute futex deadlines (`FutexWaitUntilOnce`).
+enum class FutexClock : uint8_t {
+  kMonotonic,  // CLOCK_MONOTONIC (immune to wall-clock adjustments)
+  kRealtime,   // CLOCK_REALTIME (FUTEX_CLOCK_REALTIME)
+};
+
+// Outcome of a single `FutexWaitOnce`, `FutexWaitUntilOnce`, or `FutexSwapOnce`
+// syscall.
+enum class FutexWaitStatus : uint8_t {
+  kChanged,      // Woken or word != expected (EAGAIN); caller must re-check.
+  kTimedOut,     // Timeout / deadline expired (ETIMEDOUT).
+  kInterrupted,  // Interrupted by signal (EINTR).
+  kUnsupported,  // Operation not supported on this OS/kernel (ENOSYS).
+  kError,        // Unexpected OS error.
+};
+
+#if HWY_OS_LINUX
+namespace detail {
+#if HWY_FUTEX_USES_TIME64 || (defined(__x86_64__) && defined(__ILP32__))
+using FutexTimespec = struct timespec;
+
+static inline const FutexTimespec* ToFutexTimespec(
+    const struct timespec* userspace_ts, FutexTimespec* /*futex_ts*/) {
+  return userspace_ts;
+}
+#else
+// Matches the Linux SYS_futex kernel ABI (old_timespec32 on 32-bit, timespec
+// on 64-bit), even when userspace uses 64-bit time_t (glibc _TIME_BITS=64 or
+// musl >= 1.2).
+struct FutexTimespec {
+  long tv_sec;   // NOLINT(runtime/int)
+  long tv_nsec;  // NOLINT(runtime/int)
+};
+
+enum class FutexTimeConv : uint8_t { kDirect, kNarrow };
+
+template <FutexTimeConv>
+struct FutexTimeSec {
+  template <typename T>
+  static long Convert(T sec) {      // NOLINT(runtime/int)
+    return static_cast<long>(sec);  // NOLINT(runtime/int)
+  }
+};
+
+template <>
+struct FutexTimeSec<FutexTimeConv::kNarrow> {
+  template <typename T>
+  static long Convert(T sec) {  // NOLINT(runtime/int)
+    return static_cast<long>(   // NOLINT(runtime/int)
+        std::clamp(sec, static_cast<T>(LONG_MIN), static_cast<T>(LONG_MAX)));
+  }
+};
+
+static inline const FutexTimespec* ToFutexTimespec(
+    const struct timespec* userspace_ts, FutexTimespec* futex_ts) {
+  if (userspace_ts == nullptr) return nullptr;
+  constexpr FutexTimeConv kConv =
+      sizeof(userspace_ts->tv_sec) > sizeof(futex_ts->tv_sec)
+          ? FutexTimeConv::kNarrow
+          : FutexTimeConv::kDirect;
+  futex_ts->tv_sec = FutexTimeSec<kConv>::Convert(userspace_ts->tv_sec);
+  if (userspace_ts->tv_nsec < 0 || userspace_ts->tv_nsec >= 1000000000) {
+    // Preserve invalid tv_nsec without truncation wrapping into valid range.
+    futex_ts->tv_nsec = -1;
+  } else {
+    futex_ts->tv_nsec =
+        static_cast<long>(userspace_ts->tv_nsec);  // NOLINT(runtime/int)
+  }
+  return futex_ts;
+}
+#endif
+#undef HWY_FUTEX_USES_TIME64
+
+static inline FutexWaitStatus FutexRetToWaitStatus(intptr_t ret) {
+  if (ret == 0 || ret == -EAGAIN) return FutexWaitStatus::kChanged;
+  if (ret == -ETIMEDOUT) return FutexWaitStatus::kTimedOut;
+  if (ret == -EINTR) return FutexWaitStatus::kInterrupted;
+  if (ret == -ENOSYS) return FutexWaitStatus::kUnsupported;
+  return FutexWaitStatus::kError;
+}
+}  // namespace detail
+#endif  // HWY_OS_LINUX
+
+// Returns the Linux futex operation number for an atomic wake+wait swap in
+// `scope`, or 0 when unavailable in this build.
+static inline int FutexSwapOp(FutexScope scope) {
+  int op = 0;
+  (void)scope;
+  // Placeholder for internal futex swap op. Do not remove.
+  return op;
+}
+
+// Probes once whether the running kernel supports `FutexSwapOnce` for `scope`.
+// Uses a mismatched expected value on a local word with no waiters, so it can
+// neither block nor wake any thread.
+static inline bool ProbeFutexSwap(FutexScope scope) {
+#if HWY_OS_LINUX
+  const int op = FutexSwapOp(scope);
+  if (op == 0) return false;
+  std::atomic<uint32_t> dummy{0};
+  const intptr_t addr = reinterpret_cast<intptr_t>(&dummy);
+  return detail::FutexSyscall6(addr, op, 1, 0, addr, 0) == -EAGAIN;
+#else
+  (void)scope;
+  return false;
+#endif
+}
+
+// Performs a single futex wait on `current == expected` in `scope`, with an
+// optional relative `rel_timeout` (nullptr = no timeout). Does not loop on
+// spurious wakeups or EINTR; callers must re-check their condition.
+static inline FutexWaitStatus FutexWaitOnce(
+    const std::atomic<uint32_t>& current, uint32_t expected, FutexScope scope,
+    const struct timespec* rel_timeout = nullptr) {
+  if (current.load(std::memory_order_acquire) != expected) {
+    return FutexWaitStatus::kChanged;
+  }
+#if HWY_OS_LINUX
+  const intptr_t addr = reinterpret_cast<intptr_t>(&current);
+  const int op =
+      scope == FutexScope::kPrivate ? FUTEX_WAIT_PRIVATE : FUTEX_WAIT;
+  const intptr_t val = static_cast<intptr_t>(static_cast<uintptr_t>(expected));
+  detail::FutexTimespec ts;
+  const intptr_t ts_ptr =
+      reinterpret_cast<intptr_t>(detail::ToFutexTimespec(rel_timeout, &ts));
+  return detail::FutexRetToWaitStatus(
+      detail::FutexSyscall4(addr, op, val, ts_ptr));
+#else
+  (void)scope;
+  (void)rel_timeout;
+  return FutexWaitStatus::kUnsupported;
+#endif
+}
+
+// Performs a single futex wait on `current == expected` in `scope`, with an
+// optional absolute deadline `abs_deadline` in `clock` (nullptr = no timeout).
+// Uses `FUTEX_WAIT_BITSET` (`FUTEX_BITSET_MATCH_ANY`) on Linux so retrying on
+// `kInterrupted` (EINTR) or spurious wakeups does not drift or re-read the
+// clock. Defaults to `FutexClock::kMonotonic` so wall-clock adjustments cannot
+// affect deadlines. Note: `FutexSwapOnce` only supports relative timeouts.
+static inline FutexWaitStatus FutexWaitUntilOnce(
+    const std::atomic<uint32_t>& current, uint32_t expected, FutexScope scope,
+    const struct timespec* abs_deadline,
+    FutexClock clock = FutexClock::kMonotonic) {
+  if (current.load(std::memory_order_acquire) != expected) {
+    return FutexWaitStatus::kChanged;
+  }
+#if HWY_OS_LINUX
+  const intptr_t addr = reinterpret_cast<intptr_t>(&current);
+  const intptr_t val = static_cast<intptr_t>(static_cast<uintptr_t>(expected));
+  if (abs_deadline == nullptr) {
+    const int op =
+        scope == FutexScope::kPrivate ? FUTEX_WAIT_PRIVATE : FUTEX_WAIT;
+    return detail::FutexRetToWaitStatus(
+        detail::FutexSyscall4(addr, op, val, 0));
+  }
+  int op = scope == FutexScope::kPrivate ? FUTEX_WAIT_BITSET_PRIVATE
+                                         : FUTEX_WAIT_BITSET;
+  if (clock == FutexClock::kRealtime) op |= FUTEX_CLOCK_REALTIME;
+  detail::FutexTimespec ts;
+  const intptr_t ts_ptr =
+      reinterpret_cast<intptr_t>(detail::ToFutexTimespec(abs_deadline, &ts));
+  const intptr_t mask = static_cast<intptr_t>(
+      static_cast<uintptr_t>(uint32_t{FUTEX_BITSET_MATCH_ANY}));
+  return detail::FutexRetToWaitStatus(
+      detail::FutexSyscall6(addr, op, val, ts_ptr, 0, mask));
+#else
+  (void)scope;
+  (void)abs_deadline;
+  (void)clock;
+  return FutexWaitStatus::kUnsupported;
+#endif
+}
+
+// Wakes up to `max_to_wake` threads waiting on `current` in `scope`.
+// Returns the number of woken threads (>= 0), or < 0 on failure / unsupported
+// OS (-errno on Linux).
+static inline int FutexWake(std::atomic<uint32_t>& current, FutexScope scope,
+                            int max_to_wake = 1) {
+#if HWY_OS_LINUX
+  if (max_to_wake == 0) return 0;
+  if (max_to_wake < 0) return -EINVAL;
+  const intptr_t addr = reinterpret_cast<intptr_t>(&current);
+  const int op =
+      scope == FutexScope::kPrivate ? FUTEX_WAKE_PRIVATE : FUTEX_WAKE;
+  return static_cast<int>(detail::FutexSyscall3(addr, op, max_to_wake));
+#else
+  (void)current;
+  (void)scope;
+  (void)max_to_wake;
+  return -1;
+#endif
+}
+
+// Atomically wakes one waiter on `wake_word` and waits on `wait_word ==
+// expected` in `scope` with an optional relative `rel_timeout` (absolute
+// deadlines are not supported by the swap syscall). Always invokes the swap
+// syscall (never silently falls back to wake+wait, and never skips waking
+// `wake_word` even if `wait_word != expected`).
+static inline FutexWaitStatus FutexSwapOnce(
+    const std::atomic<uint32_t>& wait_word, uint32_t expected,
+    std::atomic<uint32_t>& wake_word, FutexScope scope,
+    const struct timespec* rel_timeout = nullptr) {
+#if HWY_OS_LINUX
+  const int op = FutexSwapOp(scope);
+  if (op == 0) return FutexWaitStatus::kUnsupported;
+  const intptr_t wait_addr = reinterpret_cast<intptr_t>(&wait_word);
+  const intptr_t wake_addr = reinterpret_cast<intptr_t>(&wake_word);
+  const intptr_t val = static_cast<intptr_t>(static_cast<uintptr_t>(expected));
+  detail::FutexTimespec ts;
+  const intptr_t ts_ptr =
+      reinterpret_cast<intptr_t>(detail::ToFutexTimespec(rel_timeout, &ts));
+  return detail::FutexRetToWaitStatus(
+      detail::FutexSyscall6(wait_addr, op, val, ts_ptr, wake_addr, 0));
+#else
+  (void)wait_word;
+  (void)expected;
+  (void)wake_word;
+  (void)scope;
+  (void)rel_timeout;
+  return FutexWaitStatus::kUnsupported;
+#endif
+}
 
 }  // namespace hwy
 

@@ -213,6 +213,23 @@
 #define HWY_NODISCARD_CLASS
 #endif
 
+// Indicates that a returned pointer/reference (or constructed object) refers to
+// a resource owned by the annotated parameter or implicit `*this` object, so
+// the compiler can diagnose dangling references/pointers at compile time.
+// In C mode, Clang <= 19 reports `__has_attribute(lifetimebound)` as 1 but
+// ignores the attribute with `-Wignored-attributes`; only enable the GNU
+// spelling in C++ or on Clang >= 20.
+#if (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(clang::lifetimebound)
+#define HWY_LIFETIME_BOUND [[clang::lifetimebound]]
+#elif (HWY_CXX_LANG >= 201103L) && HWY_HAS_CPP_ATTRIBUTE(msvc::lifetimebound)
+#define HWY_LIFETIME_BOUND [[msvc::lifetimebound]]
+#elif HWY_HAS_ATTRIBUTE(lifetimebound) && \
+    (defined(__cplusplus) || !HWY_COMPILER_CLANG || HWY_COMPILER_CLANG >= 2000)
+#define HWY_LIFETIME_BOUND __attribute__((lifetimebound))
+#else
+#define HWY_LIFETIME_BOUND
+#endif
+
 // Note: it is safe to remove `static` for users who want to use modules, but
 // that might be a breaking change for some users, hence we do not by default.
 #define HWY_API static HWY_INLINE HWY_FLATTEN
@@ -277,6 +294,27 @@
 
 // 4 instances of a given literal value, useful as input to LoadDup128.
 #define HWY_REP4(literal) literal, literal, literal, literal
+
+// Suppresses unsafe-buffers for a region of code. Must prefix with
+// `// SAFETY:` explaining why it is safe.
+// `#pragma clang unsafe_buffer_usage` was added in Clang 17; Clang 16 and
+// Apple LLVM 15.3 have the attribute without the pragma, hence gate on version
+// and `__has_warning`.
+#if HWY_COMPILER_CLANG >= 1700 && defined(__has_warning)
+#if __has_warning("-Wunsafe-buffer-usage")
+#define HWY_UNSAFE_BUFFERS_BEGIN _Pragma("clang unsafe_buffer_usage begin")
+#define HWY_UNSAFE_BUFFERS_END _Pragma("clang unsafe_buffer_usage end")
+#endif
+#endif
+#ifndef HWY_UNSAFE_BUFFERS_BEGIN
+#define HWY_UNSAFE_BUFFERS_BEGIN
+#define HWY_UNSAFE_BUFFERS_END
+#endif
+
+// Suppresses unsafe-buffers for the single- or multi-line code 'argument'.
+// Must prefix with `// SAFETY:` explaining why it is safe.
+#define HWY_UNSAFE_BUFFERS(...) \
+  HWY_UNSAFE_BUFFERS_BEGIN __VA_ARGS__ HWY_UNSAFE_BUFFERS_END
 
 //------------------------------------------------------------------------------
 // Debug builds

@@ -111,7 +111,7 @@ class PhastT {
   PhastT(PhastT&&) = default;
   PhastT& operator=(PhastT&&) = default;
 
-  const PhastData& Data() const { return data_; }
+  const PhastData& Data() const HWY_LIFETIME_BOUND { return data_; }
 
   // Maps a single key to an index in [0, num_slots). ~15 cycle latency on
   // Turin and Milan.
