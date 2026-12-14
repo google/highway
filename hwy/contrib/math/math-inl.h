@@ -474,28 +474,34 @@ struct ErfImpl<float> {
 
     // Compute exp(-x^2) and Q(x - 2) ~= erfcx(x) in parallel to hide latency.
     const V kInvLn2 = Set(d, +1.4426950408889634f);
-    const V kNegLn2Hi = Set(d, -0.693145751953125f);
-    const V kNegLn2Lo = Set(d, -1.428606765330187E-6f);
-#if defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__)
-    const V qf = Round(Mul(neg_z, kInvLn2));
+    impl::ExpImpl<TFromD<D>> exp_impl;
+    V qf, scale;
+#if defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__) || \
+    defined(_M_FP_FAST)
+    if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
+      qf = Round(Mul(neg_z, kInvLn2));
+      scale = MulByFloorPow2(kOne, qf);
+    } else {
+      const Rebind<int32_t, D> di32;
+      const auto qi =
+          ConvertInRangeTo(di32, MulAdd(neg_z, kInvLn2, Set(d, -0.5f)));
+      qf = ConvertTo(d, qi);
+      scale = exp_impl.Pow2I(d, qi);
+    }
 #else
     const V kMagic = Set(d, +12582912.0f);
-    const V qf = Sub(MulAdd(neg_z, kInvLn2, kMagic), kMagic);
+    const V qf_magic = MulAdd(neg_z, kInvLn2, kMagic);
+    qf = Sub(qf_magic, kMagic);
+    if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
+      scale = MulByFloorPow2(kOne, qf);
+    } else {
+      const Rebind<uint32_t, D> du32;
+      scale = BitCast(
+          d, ShiftLeft<23>(Add(BitCast(du32, qf_magic), Set(du32, 127u))));
+    }
 #endif
-    const Rebind<int32_t, D> di32;
-    const auto qi = ConvertTo(di32, qf);
-    const V r = MulAdd(qf, kNegLn2Lo, MulAdd(qf, kNegLn2Hi, neg_z));
-    const V r2 = Mul(r, r);
-    const V r4 = Mul(r2, r2);
-
-    const V kC2 = Set(d, +0.5f);
-    const V kC3 = Set(d, +0.1666666716337204f);
-    const V kC4 = Set(d, +0.041666485369205475f);
-    const V kC5 = Set(d, +0.008333360776305199f);
-    const V kC6 = Set(d, +0.0013930435525253415f);
-    const V exp_poly = MulAdd(
-        MulAdd(r4, kC6, MulAdd(r2, MulAdd(r, kC5, kC4), MulAdd(r, kC3, kC2))),
-        r2, Add(r, kOne));
+    const V r = exp_impl.ExpReduce(d, neg_z, qf);
+    const V exp_poly = Add(exp_impl.ExpPoly(d, r), kOne);
 
     const V u = Sub(x, Set(d, +2.0f));
     const V kQ0 = Set(d, +2.553956211E-01f);
@@ -509,7 +515,6 @@ struct ErfImpl<float> {
     const V kQ8 = Set(d, +1.025880920E-04f);
     const V poly_q = Estrin(u, kQ0, kQ1, kQ2, kQ3, kQ4, kQ5, kQ6, kQ7, kQ8);
 
-    const V scale = BitCast(d, ShiftLeft<23>(Add(qi, Set(di32, 127))));
     return NegMulAdd(exp_poly, Mul(poly_q, scale), kOne);
   }
 
