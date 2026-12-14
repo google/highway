@@ -70,6 +70,8 @@ jobs:
         egress-policy: audit  # cannot be block - runner does git checkout
 
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Install deps
       run: |
@@ -151,6 +153,8 @@ jobs:
         egress-policy: audit  # cannot be block - runner does git checkout
 
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Install deps
       run: |
@@ -200,6 +204,8 @@ jobs:
           egress-policy: audit  # cannot be block - runner does git checkout
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install deps
         run: sudo apt-get update && sudo apt-get install ${{ matrix.extra_deps }}
