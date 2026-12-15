@@ -343,11 +343,35 @@ HWY_API size_t Lanes(Simd<T, N, kPow2> d) {
 // One mask bit per byte; only the one belonging to the lowest byte is valid.
 
 // ------------------------------ FirstN
+
+namespace detail {
+
+// GCC 12 through at least 17 fold svwhilelt with an unsigned bound of the form
+// svcnt*() - K into an all-true mask if K exceeds the minimum lane count, which
+// is wrong for vectors of 256 bits or more (GCC PR 129549). This happens for
+// FirstN(d, Lanes(d) - kAmt), e.g. in SlideDownLanesOr. Hiding the count from
+// the optimizer prevents the fold. __builtin_constant_p alone does not help
+// because GCC also treats svcnt*() as a constant. Instead, we skip the barrier
+// only if GCC can prove the count is at most 256 (the most lanes of any SVE
+// vector): then it did not wrap around, and folding it is correct. This keeps
+// e.g. FirstN(d, 4) as a single PTRUE.
+HWY_INLINE uint32_t FirstNCount(size_t count) {
+  uint32_t count32 = static_cast<uint32_t>(count);
+#if HWY_COMPILER_GCC_ACTUAL
+  if (!(__builtin_constant_p(count32 <= 256u) && count32 <= 256u)) {
+    asm("" : "+r"(count32));
+  }
+#endif
+  return count32;
+}
+
+}  // namespace detail
+
 #define HWY_SVE_FIRSTN(BASE, CHAR, BITS, HALF, NAME, OP)                       \
   template <size_t N, int kPow2>                                               \
   HWY_API svbool_t NAME(HWY_SVE_D(BASE, BITS, N, kPow2) d, size_t count) {     \
     const size_t limit = detail::IsFull(d) ? count : HWY_MIN(Lanes(d), count); \
-    return sv##OP##_b##BITS##_u32(uint32_t{0}, static_cast<uint32_t>(limit));  \
+    return sv##OP##_b##BITS##_u32(uint32_t{0}, detail::FirstNCount(limit));    \
   }
 HWY_SVE_FOREACH(HWY_SVE_FIRSTN, FirstN, whilelt)
 #if HWY_SVE_HAVE_BF16_FEATURE || HWY_SVE_HAVE_BF16_VEC

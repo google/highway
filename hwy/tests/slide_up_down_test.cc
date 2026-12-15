@@ -288,7 +288,9 @@ struct TestSlideDownLanesOr {
     HWY_ASSERT_VEC_EQ(d, expected, SlideDownLanesOr(b, d, a, slide_amt));
   }
 
-#if !HWY_HAVE_SCALABLE && HWY_TARGET <= HWY_AVX3
+// Also on SVE: constant amounts larger than the minimum lane count used to make
+// GCC fold FirstN(d, Lanes(d) - amt) to all-true (GCC PR 129549).
+#if (!HWY_HAVE_SCALABLE && HWY_TARGET <= HWY_AVX3) || HWY_TARGET_IS_SVE
   template <class D>
   static HWY_NOINLINE void DoTestSlideDownLanesOrWithConstAmt(
       D d, TFromD<D>* HWY_RESTRICT expected,
@@ -362,9 +364,15 @@ struct TestSlideDownLanesOr {
                              b, N, slide_amt);
     }
 
-#if !HWY_HAVE_SCALABLE && HWY_TARGET <= HWY_AVX3
+#if (!HWY_HAVE_SCALABLE && HWY_TARGET <= HWY_AVX3) || HWY_TARGET_IS_SVE
+    // Hide N from the optimizer: on SVE, GCC -O3 also miscompiles the scalar
+    // loop that computes `expected` if it knows that N is svcntb().
+    size_t n_for_const_amt = N;
+#if !HWY_COMPILER_MSVC
+    PreventElision(n_for_const_amt);
+#endif
     DoTestSlideDownLanesOrWithConstAmt(d, expected.get(), a_lanes.get(),
-                                       b_lanes.get(), a, b, N);
+                                       b_lanes.get(), a, b, n_for_const_amt);
 #endif
   }
 };
