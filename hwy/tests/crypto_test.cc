@@ -298,6 +298,38 @@ HWY_NOINLINE void TestAllAESKeyGenAssist() {}
 #endif  // HWY_TARGET != HWY_SCALAR
 
 struct TestCLMul {
+#if HWY_TARGET != HWY_SCALAR && HWY_HAVE_INTEGER64
+  static void ScalarCLMul64(uint64_t lhs, uint64_t rhs, uint64_t& lo,
+                            uint64_t& hi) {
+    lo = 0;
+    hi = 0;
+    for (int bit = 0; bit < 64; ++bit) {
+      if ((lhs >> bit) & 1ULL) {
+        lo ^= rhs << bit;
+        if (bit != 0) {
+          hi ^= rhs >> (64 - bit);
+        }
+      }
+    }
+  }
+
+  template <class D>
+  static void VerifyInputs(D d, size_t N, const uint64_t* HWY_RESTRICT in1,
+                           const uint64_t* HWY_RESTRICT in2,
+                           uint64_t* HWY_RESTRICT expected_lower,
+                           uint64_t* HWY_RESTRICT expected_upper) {
+    for (size_t i = 0; i < N; i += 2) {
+      ScalarCLMul64(in1[i], in2[i], expected_lower[i], expected_lower[i + 1]);
+      ScalarCLMul64(in1[i + 1], in2[i + 1], expected_upper[i],
+                    expected_upper[i + 1]);
+    }
+    const auto a = Load(d, in1);
+    const auto b = Load(d, in2);
+    HWY_ASSERT_VEC_EQ(d, expected_lower, CLMulLower(a, b));
+    HWY_ASSERT_VEC_EQ(d, expected_upper, CLMulUpper(a, b));
+  }
+#endif
+
   template <typename T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
     // needs 64 bit lanes and 128-bit result
@@ -699,6 +731,64 @@ struct TestCLMul {
              static_cast<uint32_t>(expected_upper[i] & 0xFFFFFFFFU));
     }
 #endif  // HWY_PRINT_CLMUL_GOLDEN
+
+    // Edge cases, including dense 4-bit slices (16 bits per slice) that
+    // previously overflowed bit 60 into bit 64 in generic 4-bit slicing.
+    static constexpr uint64_t kEdgeCases[] = {
+        0ULL,
+        1ULL,
+        ~0ULL,
+        0x1111111111111111ULL,
+        0x2222222222222222ULL,
+        0x4444444444444444ULL,
+        0x8888888888888888ULL,
+        0x3333333333333333ULL,
+        0x5555555555555555ULL,
+        0xAAAAAAAAAAAAAAAAULL,
+        0x0FFFFFFFFFFFFFFFULL,
+        0xFFFFFFFFFFFFFFF0ULL,
+        0x8000000000000000ULL,
+        0x00000000FFFFFFFFULL,
+        0xFFFFFFFF00000000ULL,
+        0x1084210842108421ULL,
+    };
+    constexpr size_t kNumEdge = sizeof(kEdgeCases) / sizeof(kEdgeCases[0]);
+    for (size_t idx_a = 0; idx_a < kNumEdge; ++idx_a) {
+      for (size_t idx_b = 0; idx_b < kNumEdge; ++idx_b) {
+        for (size_t i = 0; i < N; i += 2) {
+          in1[i] = kEdgeCases[(idx_a + i) % kNumEdge];
+          in2[i] = kEdgeCases[(idx_b + i) % kNumEdge];
+          in1[i + 1] = kEdgeCases[(idx_a + i + 7) % kNumEdge];
+          in2[i + 1] = kEdgeCases[(idx_b + i + 5) % kNumEdge];
+        }
+        VerifyInputs(d, N, in1.get(), in2.get(), expected_lower.get(),
+                     expected_upper.get());
+      }
+    }
+
+    // Random inputs OR'd with random subsets of full 4-bit slices.
+    static constexpr uint64_t kSlices[4] = {
+        0x1111111111111111ULL,
+        0x2222222222222222ULL,
+        0x4444444444444444ULL,
+        0x8888888888888888ULL,
+    };
+    for (size_t rep = 0; rep < 64; ++rep) {
+      for (size_t i = 0; i < N; ++i) {
+        uint64_t va = Random64(&rng);
+        uint64_t vb = Random64(&rng);
+        const uint64_t mask_a = Random64(&rng);
+        const uint64_t mask_b = Random64(&rng);
+        for (size_t s = 0; s < 4; ++s) {
+          if ((mask_a >> s) & 1ULL) va |= kSlices[s];
+          if ((mask_b >> s) & 1ULL) vb |= kSlices[s];
+        }
+        in1[i] = va;
+        in2[i] = vb;
+      }
+      VerifyInputs(d, N, in1.get(), in2.get(), expected_lower.get(),
+                   expected_upper.get());
+    }
 #else
     (void)d;
 #endif

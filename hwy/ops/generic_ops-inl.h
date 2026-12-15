@@ -4697,25 +4697,40 @@ HWY_API V AESKeyGenAssist(V v) {
   return Xor(rot_word_result, rconXorMask);
 }
 
-// Constant-time implementation inspired by
-// https://www.bearssl.org/constanttime.html, but about half the cost because we
-// use 64x64 multiplies and 128-bit XORs.
-template <class V>
-HWY_API V CLMulLower(V a, V b) {
-  const DFromV<V> d;
-  static_assert(IsSame<TFromD<decltype(d)>, uint64_t>(), "V must be u64");
-  const auto k1 = Set(d, 0x1111111111111111ULL);
-  const auto k2 = Set(d, 0x2222222222222222ULL);
-  const auto k4 = Set(d, 0x4444444444444444ULL);
-  const auto k8 = Set(d, 0x8888888888888888ULL);
-  const auto a0 = And(a, k1);
-  const auto a1 = And(a, k2);
-  const auto a2 = And(a, k4);
-  const auto a3 = And(a, k8);
-  const auto b0 = And(b, k1);
-  const auto b1 = And(b, k2);
-  const auto b2 = And(b, k4);
-  const auto b3 = And(b, k8);
+namespace detail {
+
+// Constant-time 64x64 -> 128 carryless multiplication per 128-bit block using
+// 1-level Karatsuba over 32-bit halves and BearSSL-style 4-bit slicing
+// (https://www.bearssl.org/constanttime.html).
+// Each 32-bit half has only 8 bits per 4-bit slice (8 < 2^4 = 16), so integer
+// 32x32 -> 64 MulEven products are provably carry-free between 4-bit nibbles.
+// Inputs: a_lh and b_lh hold [a_L, a_L, a_H, a_H] and [b_L, b_L, b_H, b_H] in
+// each 128-bit block of u32 lanes (even u32 lanes hold the low/high 32-bit
+// halves of the 64-bit operand).
+template <class V32, class D32 = DFromV<V32>,
+          class D64 = RepartitionToWide<D32>>
+HWY_INLINE VFromD<D64> CLMul64From32Halves(V32 a_lh, V32 b_lh) {
+  const D32 d32;
+  const D64 d64;
+  const auto k1_64 = Set(d64, 0x1111111111111111ULL);
+  const auto k2_64 = Set(d64, 0x2222222222222222ULL);
+  const auto k4_64 = Set(d64, 0x4444444444444444ULL);
+  const auto k8_64 = Set(d64, 0x8888888888888888ULL);
+  const V32 k1_32 = BitCast(d32, k1_64);
+  const V32 k2_32 = BitCast(d32, k2_64);
+  const V32 k4_32 = BitCast(d32, k4_64);
+  const V32 k8_32 = BitCast(d32, k8_64);
+
+  // Compute P0 = CLMul32(a_L, b_L) in u64 lane 0 and P2 = CLMul32(a_H, b_H) in
+  // u64 lane 1 simultaneously (16 MulEven(u32)).
+  const V32 a0 = And(a_lh, k1_32);
+  const V32 a1 = And(a_lh, k2_32);
+  const V32 a2 = And(a_lh, k4_32);
+  const V32 a3 = And(a_lh, k8_32);
+  const V32 b0 = And(b_lh, k1_32);
+  const V32 b1 = And(b_lh, k2_32);
+  const V32 b2 = And(b_lh, k4_32);
+  const V32 b3 = And(b_lh, k8_32);
 
   auto m0 = Xor(MulEven(a0, b0), MulEven(a1, b3));
   auto m1 = Xor(MulEven(a0, b1), MulEven(a1, b0));
@@ -4725,35 +4740,64 @@ HWY_API V CLMulLower(V a, V b) {
   m1 = Xor(m1, Xor(MulEven(a2, b3), MulEven(a3, b2)));
   m2 = Xor(m2, Xor(MulEven(a2, b0), MulEven(a3, b3)));
   m3 = Xor(m3, Xor(MulEven(a2, b1), MulEven(a3, b0)));
-  return Or(Or(And(m0, k1), And(m1, k2)), Or(And(m2, k4), And(m3, k8)));
+  const auto p0_p2 = Or(Or(And(m0, k1_64), And(m1, k2_64)),
+                        Or(And(m2, k4_64), And(m3, k8_64)));
+
+  // Compute P1 = CLMul32(a_L ^ a_H, b_L ^ b_H) by packing two slice products
+  // into the two u64 lanes of each MulEven(u32) (8 MulEven(u32)).
+  const V32 a_m = Xor(a_lh, BitCast(d32, Shuffle01(BitCast(d64, a_lh))));
+  const V32 b_m = Xor(b_lh, BitCast(d32, Shuffle01(BitCast(d64, b_lh))));
+  const V32 am_01 = And(a_m, BitCast(d32, InterleaveLower(d64, k1_64, k2_64)));
+  const V32 am_23 = And(a_m, BitCast(d32, InterleaveLower(d64, k4_64, k8_64)));
+  const V32 bm_03 = And(b_m, BitCast(d32, InterleaveLower(d64, k1_64, k8_64)));
+  const V32 bm_10 = And(b_m, BitCast(d32, InterleaveLower(d64, k2_64, k1_64)));
+  const V32 bm_21 = And(b_m, BitCast(d32, InterleaveLower(d64, k4_64, k2_64)));
+  const V32 bm_32 = And(b_m, BitCast(d32, InterleaveLower(d64, k8_64, k4_64)));
+
+  const auto q0 = Xor(MulEven(am_01, bm_03), MulEven(am_23, bm_21));
+  const auto q1 = Xor(MulEven(am_01, bm_10), MulEven(am_23, bm_32));
+  const auto q2 = Xor(MulEven(am_01, bm_21), MulEven(am_23, bm_03));
+  const auto q3 = Xor(MulEven(am_01, bm_32), MulEven(am_23, bm_10));
+  const auto p1_lanes = Or(Or(And(q0, k1_64), And(q1, k2_64)),
+                           Or(And(q2, k4_64), And(q3, k8_64)));
+  const auto p1 = Xor(p1_lanes, Shuffle01(p1_lanes));
+
+  // Karatsuba combine: (P0, P2) ^ (((P0 ^ P2 ^ P1) << 32) as 128-bit).
+  const auto mid = Xor3(p0_p2, Shuffle01(p0_p2), p1);
+  return Xor(p0_p2,
+             InterleaveLower(d64, ShiftLeft<32>(mid), ShiftRight<32>(mid)));
+}
+
+}  // namespace detail
+
+template <class V>
+HWY_API V CLMulLower(V a, V b) {
+  const DFromV<V> d;
+  static_assert(IsSame<TFromD<decltype(d)>, uint64_t>(), "V must be u64");
+  const RepartitionToNarrow<decltype(d)> d32;
+  auto a32 = BitCast(d32, a);
+  auto b32 = BitCast(d32, b);
+#if !HWY_IS_LITTLE_ENDIAN
+  a32 = Shuffle2301(a32);
+  b32 = Shuffle2301(b32);
+#endif
+  return detail::CLMul64From32Halves(InterleaveLower(d32, a32, a32),
+                                     InterleaveLower(d32, b32, b32));
 }
 
 template <class V>
 HWY_API V CLMulUpper(V a, V b) {
   const DFromV<V> d;
   static_assert(IsSame<TFromD<decltype(d)>, uint64_t>(), "V must be u64");
-  const auto k1 = Set(d, 0x1111111111111111ULL);
-  const auto k2 = Set(d, 0x2222222222222222ULL);
-  const auto k4 = Set(d, 0x4444444444444444ULL);
-  const auto k8 = Set(d, 0x8888888888888888ULL);
-  const auto a0 = And(a, k1);
-  const auto a1 = And(a, k2);
-  const auto a2 = And(a, k4);
-  const auto a3 = And(a, k8);
-  const auto b0 = And(b, k1);
-  const auto b1 = And(b, k2);
-  const auto b2 = And(b, k4);
-  const auto b3 = And(b, k8);
-
-  auto m0 = Xor(MulOdd(a0, b0), MulOdd(a1, b3));
-  auto m1 = Xor(MulOdd(a0, b1), MulOdd(a1, b0));
-  auto m2 = Xor(MulOdd(a0, b2), MulOdd(a1, b1));
-  auto m3 = Xor(MulOdd(a0, b3), MulOdd(a1, b2));
-  m0 = Xor(m0, Xor(MulOdd(a2, b2), MulOdd(a3, b1)));
-  m1 = Xor(m1, Xor(MulOdd(a2, b3), MulOdd(a3, b2)));
-  m2 = Xor(m2, Xor(MulOdd(a2, b0), MulOdd(a3, b3)));
-  m3 = Xor(m3, Xor(MulOdd(a2, b1), MulOdd(a3, b0)));
-  return Or(Or(And(m0, k1), And(m1, k2)), Or(And(m2, k4), And(m3, k8)));
+  const RepartitionToNarrow<decltype(d)> d32;
+  auto a32 = BitCast(d32, a);
+  auto b32 = BitCast(d32, b);
+#if !HWY_IS_LITTLE_ENDIAN
+  a32 = Shuffle2301(a32);
+  b32 = Shuffle2301(b32);
+#endif
+  return detail::CLMul64From32Halves(InterleaveUpper(d32, a32, a32),
+                                     InterleaveUpper(d32, b32, b32));
 }
 
 #endif  // !HWY_NATIVE_AES && (HWY_TARGET != HWY_SCALAR || HWY_IDE)
