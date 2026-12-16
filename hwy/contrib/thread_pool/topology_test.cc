@@ -71,11 +71,15 @@ TEST(TopologyTest, TestTopology) {
     HWY_ASSERT(!pkg.cores.empty());
     HWY_ASSERT(pkg.clusters.size() <= pkg.cores.size());
 
+    // Clusters and cores without any LP indicate that their LPs were assigned
+    // to another cluster or core.
     for (const Topology::Cluster& c : pkg.clusters) {
+      HWY_ASSERT(c.lps.Count() != 0);
       lps_by_cluster += c.lps.Count();
       c.lps.Foreach([&all_lps](size_t lp) { all_lps.Set(lp); });
     }
     for (const Topology::Core& c : pkg.cores) {
+      HWY_ASSERT(c.lps.Count() != 0);
       lps_by_core += c.lps.Count();
       c.lps.Foreach([&all_lps](size_t lp) { all_lps.Set(lp); });
     }
