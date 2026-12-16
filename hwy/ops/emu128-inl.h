@@ -896,26 +896,9 @@ HWY_API Vec128<T, N> operator/(Vec128<T, N> a, Vec128<T, N> b) {
 }
 
 // Returns the upper sizeof(T)*8 bits of a * b in each lane.
-// TODO: merge the N > 2 and N <= 2 overloads once the LLVM
-// DAGCombiner::visitMULHU bug (see PR #3606) is fixed.
 template <class T, size_t N,
           HWY_IF_T_SIZE_ONE_OF(T, (1 << 1) | (1 << 2) | (1 << 4)),
-          HWY_IF_NOT_FLOAT_NOR_SPECIAL(T), HWY_IF_LANES_GT(N, 2)>
-HWY_API Vec128<T, N> MulHigh(Vec128<T, N> a, Vec128<T, N> b) {
-  using TW = MakeWide<T>;
-  HWY_NOUNROLL
-  for (size_t i = 0; i < N; ++i) {
-    a.raw[i] = static_cast<T>(
-        (static_cast<TW>(a.raw[i]) * static_cast<TW>(b.raw[i])) >>
-        (sizeof(T) * 8));
-  }
-  return a;
-}
-
-// TODO(see above): remove once the LLVM bug is fixed.
-template <class T, size_t N,
-          HWY_IF_T_SIZE_ONE_OF(T, (1 << 1) | (1 << 2) | (1 << 4)),
-          HWY_IF_NOT_FLOAT_NOR_SPECIAL(T), HWY_IF_LANES_LE(N, 2)>
+          HWY_IF_NOT_FLOAT_NOR_SPECIAL(T)>
 HWY_API Vec128<T, N> MulHigh(Vec128<T, N> a, Vec128<T, N> b) {
   using TW = MakeWide<T>;
   for (size_t i = 0; i < N; ++i) {
