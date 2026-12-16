@@ -4004,6 +4004,24 @@ HWY_API VFromD<DI> ConvertInRangeTo(DI di, VFromD<RebindToFloat<DI>> v) {
 
 #endif  // HWY_NATIVE_F2I_CONVERT_IN_RANGE_TO
 
+// ------------------------------ NearestIntInRange
+#if (defined(HWY_NATIVE_NEAREST_INT_IN_RANGE) == defined(HWY_TARGET_TOGGLE))
+#ifdef HWY_NATIVE_NEAREST_INT_IN_RANGE
+#undef HWY_NATIVE_NEAREST_INT_IN_RANGE
+#else
+#define HWY_NATIVE_NEAREST_INT_IN_RANGE
+#endif
+
+template <class DI, HWY_IF_SIGNED_D(DI),
+          HWY_IF_T_SIZE_ONE_OF_D(DI, (HWY_HAVE_FLOAT16 ? (1 << 2) : 0) |
+                                         (1 << 4) |
+                                         (HWY_HAVE_FLOAT64 ? (1 << 8) : 0))>
+HWY_API VFromD<DI> NearestIntInRange(DI /*di*/, VFromD<RebindToFloat<DI>> v) {
+  return NearestInt(v);
+}
+
+#endif  // HWY_NATIVE_NEAREST_INT_IN_RANGE
+
 // ------------------------------ DemoteInRangeTo
 #if (defined(HWY_NATIVE_F64_TO_UI32_DEMOTE_IN_RANGE_TO) == \
      defined(HWY_TARGET_TOGGLE))

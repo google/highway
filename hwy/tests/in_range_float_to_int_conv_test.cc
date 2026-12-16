@@ -14,6 +14,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cmath>
+
 #include "hwy/base.h"
 
 #undef HWY_TARGET_INCLUDE
@@ -615,6 +617,179 @@ HWY_NOINLINE void TestAllPromoteInRangeOddEvenFloatToInt() {
 #endif
 }
 
+struct TestNearestIntInRange {
+ private:
+  static HWY_INLINE int16_t RoundScalarFloatToInt(float16_t f) {
+    return static_cast<int16_t>(std::lrintf(ConvertScalarTo<float>(f)));
+  }
+
+  static HWY_INLINE int32_t RoundScalarFloatToInt(float f) {
+    return static_cast<int32_t>(std::lrintf(f));
+  }
+
+  static HWY_INLINE int64_t RoundScalarFloatToInt(double f) {
+    return static_cast<int64_t>(std::llrint(f));
+  }
+
+ public:
+  template <typename TFrom, class DFrom>
+  HWY_NOINLINE void operator()(TFrom /*unused*/, DFrom d_from) {
+    static_assert(IsFloat<TFrom>(), "TFrom must be a floating-point type");
+
+    using TI = MakeSigned<TFrom>;
+    using TU = MakeUnsigned<TFrom>;
+    const RebindToSigned<DFrom> di;
+    const RebindToUnsigned<DFrom> du;
+
+    constexpr int kMaxBiasedExp = static_cast<int>(MaxExponentField<TFrom>());
+    constexpr int kExpBias = kMaxBiasedExp >> 1;
+    constexpr int kNumOfMantBits = MantissaBits<TFrom>();
+    constexpr int kMinOutOfRangeBiasedExp =
+        kExpBias + static_cast<int>(sizeof(TI) * 8) - 1;
+
+    constexpr TU kMinOutOfRangePosBits =
+        static_cast<TU>(static_cast<uint64_t>(kMinOutOfRangeBiasedExp)
+                        << kNumOfMantBits);
+    const TFrom kLowestInRangeFltVal = ConvertScalarTo<TFrom>(LimitsMin<TI>());
+    const TFrom kHighestInRangeFltVal =
+        BitCastScalar<TFrom>(static_cast<TU>(kMinOutOfRangePosBits - 1u));
+    const TI kHighestInRangeIntVal =
+        ConvertScalarTo<TI>(kHighestInRangeFltVal);
+
+    // Exact boundaries, signed zero, ties-to-even, and non-ties.
+    const double kInputs[] = {
+        -3.5, -2.6, -2.5, -2.4, -1.5, -0.6, -0.5, -0.4, -0.0,
+        0.0,  0.4,  0.5,  0.6,  1.5,  2.4,  2.5,  2.6,  3.5,
+    };
+    const int kExpected[] = {
+        -4, -3, -2, -2, -2, -1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 3, 4,
+    };
+    static_assert(sizeof(kInputs) / sizeof(kInputs[0]) ==
+                      sizeof(kExpected) / sizeof(kExpected[0]),
+                  "kInputs and kExpected must have the same length");
+    for (size_t i = 0; i < sizeof(kInputs) / sizeof(kInputs[0]); ++i) {
+      const TFrom val = ConvertScalarTo<TFrom>(kInputs[i]);
+      HWY_ASSERT_VEC_EQ(di, Set(di, static_cast<TI>(kExpected[i])),
+                        NearestIntInRange(di, Set(d_from, val)));
+    }
+    HWY_ASSERT_VEC_EQ(di, Set(di, LimitsMin<TI>()),
+                      NearestIntInRange(di, Set(d_from, kLowestInRangeFltVal)));
+    HWY_ASSERT_VEC_EQ(
+        di, Set(di, kHighestInRangeIntVal),
+        NearestIntInRange(di, Set(d_from, kHighestInRangeFltVal)));
+
+    const size_t N = Lanes(d_from);
+    auto from_lanes = AllocateAligned<TFrom>(N);
+    auto expected = AllocateAligned<TI>(N);
+    HWY_ASSERT(from_lanes && expected);
+
+    constexpr TU kExpMask = ExponentMask<TFrom>();
+    constexpr TU kMantAndSignMask = static_cast<TU>(~kExpMask);
+    const int non_elided_one = Unpredictable1();
+
+    const auto pos_inf = BitCast(
+        d_from,
+        Set(du,
+            static_cast<TU>(kExpMask |
+                            static_cast<TU>(
+                                static_cast<unsigned>(non_elided_one) - 1u))));
+    const auto neg_inf = BitCast(
+        d_from,
+        Set(du, static_cast<TU>(
+                    kExpMask | static_cast<TU>(LimitsMin<TI>()) |
+                    static_cast<TU>(
+                        static_cast<unsigned>(non_elided_one) - 1u))));
+    const auto pos_nan = BitCast(
+        d_from,
+        Set(di, static_cast<TI>(static_cast<TI>(-non_elided_one) &
+                                LimitsMax<TI>())));
+    const auto neg_nan =
+        BitCast(d_from, Set(di, static_cast<TI>(-non_elided_one)));
+
+    RandomState rng;
+    for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      for (size_t i = 0; i < N; ++i) {
+        const uint64_t rand_bits = rng();
+        const TU exp_bits =
+            static_cast<TU>(((rand_bits >> kNumOfMantBits) %
+                             static_cast<uint64_t>(kMinOutOfRangeBiasedExp))
+                            << kNumOfMantBits);
+        const TFrom rand_val = BitCastScalar<TFrom>(
+            static_cast<TU>((rand_bits & kMantAndSignMask) | exp_bits));
+
+        HWY_ASSERT(ScalarIsFinite(rand_val));
+        HWY_ASSERT(rand_val >= kLowestInRangeFltVal);
+        HWY_ASSERT(rand_val <= kHighestInRangeFltVal);
+
+        from_lanes[i] = rand_val;
+        expected[i] = RoundScalarFloatToInt(rand_val);
+      }
+
+      const auto from = Load(d_from, from_lanes.get());
+      HWY_ASSERT_VEC_EQ(di, expected.get(), NearestIntInRange(di, from));
+      HWY_ASSERT_VEC_EQ(di, NearestInt(from), NearestIntInRange(di, from));
+      HWY_ASSERT_VEC_EQ(
+          di, expected.get(),
+          OddEven(NearestIntInRange(di, OddEven(from, pos_nan)),
+                  NearestIntInRange(di, OddEven(pos_nan, from))));
+      HWY_ASSERT_VEC_EQ(
+          di, expected.get(),
+          OddEven(NearestIntInRange(di, OddEven(from, neg_nan)),
+                  NearestIntInRange(di, OddEven(neg_nan, from))));
+      HWY_ASSERT_VEC_EQ(
+          di, expected.get(),
+          OddEven(NearestIntInRange(di, OddEven(from, pos_inf)),
+                  NearestIntInRange(di, OddEven(pos_inf, from))));
+      HWY_ASSERT_VEC_EQ(
+          di, expected.get(),
+          OddEven(NearestIntInRange(di, OddEven(from, neg_inf)),
+                  NearestIntInRange(di, OddEven(neg_inf, from))));
+    }
+
+    // Out-of-range inputs (including +2^(B-1), inf, NaN) must produce an
+    // implementation-defined value without undefined behavior.
+    const TU kMinOutOfRangeRandBits = static_cast<TU>(kMinOutOfRangePosBits + 1u);
+    const uint64_t kOutOfRangeModulus =
+        static_cast<uint64_t>(static_cast<TU>(LimitsMax<TI>()) -
+                              kMinOutOfRangeRandBits + 1u);
+    for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      ZeroBytes(expected.get(), sizeof(TI) * N);
+      for (size_t i = 0; i < N; ++i) {
+        if (rep == 0 && i == 0) {
+          from_lanes[i] = BitCastScalar<TFrom>(kMinOutOfRangePosBits);
+          continue;
+        }
+        const uint64_t rand_bits = rng();
+        const uint64_t rand_mag_bits =
+            (rand_bits % kOutOfRangeModulus) +
+            static_cast<uint64_t>(kMinOutOfRangeRandBits);
+        from_lanes[i] = BitCastScalar<TFrom>(static_cast<TU>(
+            rand_mag_bits | (rand_bits & (1ULL << (sizeof(TFrom) * 8 - 1)))));
+      }
+
+      const auto from = Load(d_from, from_lanes.get());
+      const auto actual = NearestIntInRange(di, from);
+      HWY_ASSERT_VEC_EQ(
+          di, expected.get(),
+          And(actual,
+              Set(di, static_cast<TI>(static_cast<unsigned>(non_elided_one) -
+                                      1u))));
+      for (size_t i = 0; i < N; ++i) {
+        expected[i] = static_cast<TI>(-1);
+      }
+      HWY_ASSERT_VEC_EQ(
+          di, expected.get(),
+          Or(actual,
+             Set(di,
+                 static_cast<TI>(TI{0} - static_cast<TI>(non_elided_one)))));
+    }
+  }
+};
+
+HWY_NOINLINE void TestAllNearestIntInRange() {
+  ForFloatTypes(ForPartialVectors<TestNearestIntInRange>());
+}
+
 #undef HWY_IN_RANGE_F2I_CONV_TEST_CONST_ASSERT
 
 }  // namespace
@@ -633,6 +808,7 @@ HWY_EXPORT_AND_TEST_P(HwyInRangeFloatToIntConvTest,
                       TestAllPromoteInRangeUpperLowerFloatToInt);
 HWY_EXPORT_AND_TEST_P(HwyInRangeFloatToIntConvTest,
                       TestAllPromoteInRangeOddEvenFloatToInt);
+HWY_EXPORT_AND_TEST_P(HwyInRangeFloatToIntConvTest, TestAllNearestIntInRange);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy

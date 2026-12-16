@@ -8870,8 +8870,7 @@ HWY_API VFromD<DU> ConvertInRangeTo(DU /*du*/, VFromD<RebindToFloat<DU>> v) {
 #endif  // HWY_TARGET <= HWY_AVX3
 
 template <class DI, HWY_IF_V_SIZE_D(DI, 32), HWY_IF_I32_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI,
-                                               VFromD<RebindToFloat<DI>> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI, VFromD<RebindToFloat<DI>> v) {
 #if HWY_COMPILER_GCC_ACTUAL
   // Workaround for undefined behavior in _mm256_cvtps_epi32 if any values of
   // v[i] are not within the range of an int32_t
@@ -8905,7 +8904,7 @@ static HWY_INLINE VFromD<DI> NearestIntInRange(DI,
 
 #if HWY_HAVE_FLOAT16
 template <class DI, HWY_IF_V_SIZE_D(DI, 32), HWY_IF_I16_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*d*/, Vec256<float16_t> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI /*d*/, Vec256<float16_t> v) {
 #if HWY_COMPILER_GCC_ACTUAL
   // Workaround for undefined behavior in _mm256_cvtph_epi16 with GCC if any
   // values of v[i] are not within the range of an int16_t
@@ -8950,8 +8949,7 @@ static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*d*/, Vec256<float16_t> v) {
 
 #if HWY_TARGET <= HWY_AVX3
 template <class DI, HWY_IF_V_SIZE_D(DI, 32), HWY_IF_I64_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI,
-                                               VFromD<RebindToFloat<DI>> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI, VFromD<RebindToFloat<DI>> v) {
 #if HWY_COMPILER_GCC_ACTUAL
   // Workaround for undefined behavior in _mm256_cvtpd_epi64 with GCC if any
   // values of v[i] are not within the range of an int64_t

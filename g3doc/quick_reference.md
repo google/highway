@@ -2155,6 +2155,13 @@ All functions except `Stream` are defined in cache_control.h.
     <code>Ret **NearestInt**(V a)</code>: returns the integer nearest to `a[i]`;
     results are undefined for NaN.
 
+*   `V`: `{f}`, `D`: `RebindToSigned<DFromV<V>>` \
+    <code>Vec&lt;D&gt; **NearestIntInRange**(D, V a)</code>: returns the signed
+    integer nearest to `a[i]` (ties to even) when `a[i]` is within the
+    destination range. Returns an implementation-defined value if `a[i]` is NaN
+    or exceeds the destination range. Faster than `NearestInt(a)` on x86 because
+    it omits the overflow check.
+
 *   `V`: `f`; `Ret`: `Vec<RebindToSigned<DFromV<V>>>` \
     <code>Ret **CeilInt**(V a)</code>: equivalent to
     `ConvertTo(RebindToSigned<DFromV<V>>(), Ceil(a))`, but `CeilInt(a)` is more
