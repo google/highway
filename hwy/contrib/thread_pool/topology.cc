@@ -688,7 +688,6 @@ static size_t GroupCount(const NUMA_NODE_RELATIONSHIP& nn) {
 struct PerPackage {
   size_t clusters = 0;
   size_t cores = 0;
-  size_t max_lps_per_core = 0;
 };
 
 // Returns per-package vector and assigns LP.package to an index within it.
@@ -706,7 +705,7 @@ std::vector<PerPackage> AssignPackageIndices(std::vector<Topology::LP>& lps) {
   return std::vector<PerPackage>(package_idx);
 }
 
-// Sets LP.core and LP.smt and updates `PerPackage.cores/max_lps_per_core`.
+// Sets LP.core and LP.smt and updates `PerPackage.cores`.
 void AssignCoreSmtIndices(std::vector<Topology::LP>& lps,
                           std::vector<PerPackage>& per_package) {
   (void)ForEachSLPI(
@@ -723,9 +722,6 @@ void AssignCoreSmtIndices(std::vector<Topology::LP>& lps,
                    });
         HWY_ASSERT(pp != nullptr);
         ++pp->cores;
-        pp->max_lps_per_core =
-            HWY_MAX(pp->max_lps_per_core, NumBits(p.GroupCount, p.GroupMask));
-        HWY_ASSERT(pp->max_lps_per_core != 0);
       });
 }
 
@@ -1062,7 +1058,7 @@ bool InitCachesWin(Caches& caches) {
   if (per_package.empty()) return false;
   AssignCoreSmtIndices(lps, per_package);
 
-  (void)ForEachSLPI(RelationCache, [&per_package, &caches](const SLPI& info) {
+  (void)ForEachSLPI(RelationCache, [&lps, &caches](const SLPI& info) {
     const CACHE_RELATIONSHIP& cr = info.Cache;
     if (cr.Type != CacheUnified && cr.Type != CacheData) return;
     if (1 <= cr.Level && cr.Level <= 3) {
@@ -1076,11 +1072,14 @@ bool InitCachesWin(Caches& caches) {
                             ? Cache::kMaxAssociativity
                             : cr.Associativity;
 
-      // How many cores share this cache?
-      size_t shared_with = NumBits(GroupCount(cr), cr.GroupMasks);
-      // Divide out hyperthreads. This core may have fewer than
-      // `max_lps_per_core`, hence round up.
-      shared_with = DivCeil(shared_with, per_package[0].max_lps_per_core);
+      // How many cores share this cache? Only count the first LP of each core.
+      // Dividing by the number of LPs per core is not possible because it
+      // differs between the P- and E-cores of hybrid CPUs.
+      size_t shared_with = 0;
+      ForeachBit(GroupCount(cr), cr.GroupMasks, lps, __LINE__,
+                 [&shared_with](size_t lp, std::vector<Topology::LP>& lps) {
+                   shared_with += lps[lp].smt == 0;
+                 });
       if (shared_with == 0) {
         HWY_WARN("no cores sharing L%u, setting to 1\n", cr.Level);
         shared_with = 1;
