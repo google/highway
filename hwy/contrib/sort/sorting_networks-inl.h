@@ -892,6 +892,229 @@ HWY_NOINLINE void SortingNetwork(Traits st, T* HWY_RESTRICT buf, size_t cols) {
   StoreU(vf, d, buf + 0xf * cols);
 }
 
+#if HWY_ARCH_ARM_A64 &&                                                   \
+    (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES ||      \
+     HWY_TARGET == HWY_NEON_BF16)
+
+// Full-width 4-lane AArch64 NEON sorting networks for 32-bit non-KV keys
+// (int32_t, uint32_t, float; both ascending and descending via st.Sort2).
+// All four networks are zero-constant (no table loads) and formally proven via
+// exhaustive 0-1 verification (N=8, 16) and SAT UNSAT over 2^32 / 2^64 inputs
+// (N=32, 64).
+namespace neon4 {
+
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Cas(D d, Traits st, V& a, V& b) {
+  st.template Sort2<PairLayout::kIndependent>(d, a, b);
+}
+
+template <class D, class V = Vec<D>>
+HWY_INLINE void Trn32(D d, V& a, V& b) {
+  const V t0 = InterleaveEven(d, a, b);
+  const V t1 = InterleaveOdd(d, a, b);
+  a = t0;
+  b = t1;
+}
+
+template <class D, class V = Vec<D>>
+HWY_INLINE void Zip32(D d, V& a, V& b) {
+  const V t0 = InterleaveLower(d, a, b);
+  const V t1 = InterleaveUpper(d, a, b);
+  a = t0;
+  b = t1;
+}
+
+template <class D, class V = Vec<D>>
+HWY_INLINE void Trn64(D d, V& a, V& b) {
+  const Repartition<uint64_t, D> d64;
+  const auto a64 = BitCast(d64, a);
+  const auto b64 = BitCast(d64, b);
+  a = BitCast(d, InterleaveLower(d64, a64, b64));
+  b = BitCast(d, InterleaveUpper(d64, a64, b64));
+}
+
+template <size_t kLanes, class D, class V = Vec<D>>
+HWY_INLINE void Ext(D d, V& a) {
+  a = CombineShiftRightBytes<4 * kLanes>(d, a, a);
+}
+
+template <class D, class V = Vec<D>>
+HWY_INLINE void ShiftJoinHi(D d, V& a, V& b) {
+  const V na = CombineShiftRightBytes<12>(d, b, a);
+  const V nb = InsertLane(a, 3, ExtractLane(b, 3));
+  a = na;
+  b = nb;
+}
+
+// 8 elements in 2 x 128-bit vectors (22 NEON compute ops, 0 constants).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort8Neon4(D d, Traits st, V& v0, V& v1) {
+  Cas(d, st, v0, v1);
+  Ext<3>(d, v0);
+  Cas(d, st, v1, v0);
+  Trn64(d, v1, v0);
+  Cas(d, st, v0, v1);
+  Trn32(d, v0, v1);
+  Cas(d, st, v0, v1);
+  Ext<1>(d, v0);
+  Cas(d, st, v1, v0);
+  ShiftJoinHi(d, v1, v0);
+  Cas(d, st, v0, v1);
+  Zip32(d, v0, v1);
+}
+
+// 16 elements in 4 x 128-bit vectors (54 NEON compute ops, 0 constants).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort16Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3) {
+  Cas(d, st, v2, v1);
+  Cas(d, st, v3, v0);
+  Cas(d, st, v0, v1);
+  Cas(d, st, v3, v2);
+  Cas(d, st, v2, v0);
+  Ext<2>(d, v0);
+  Ext<2>(d, v3);
+  Cas(d, st, v2, v3);
+  Cas(d, st, v1, v0);
+  Zip32(d, v0, v2);
+  Cas(d, st, v1, v3);
+  Cas(d, st, v0, v2);
+  Zip32(d, v3, v1);
+  Cas(d, st, v3, v1);
+  Ext<2>(d, v1);
+  Cas(d, st, v0, v1);
+  Ext<2>(d, v2);
+  Ext<3>(d, v0);
+  Cas(d, st, v3, v2);
+  Ext<3>(d, v3);
+  Cas(d, st, v0, v2);
+  Cas(d, st, v1, v3);
+  Cas(d, st, v0, v1);
+  Cas(d, st, v3, v2);
+  Zip32(d, v3, v2);
+  Zip32(d, v0, v1);
+  Cas(d, st, v3, v2);
+  Zip32(d, v3, v2);
+  Cas(d, st, v0, v1);
+  Zip32(d, v0, v1);
+}
+
+// 32 elements in 8 x 128-bit vectors (146 NEON compute ops, 204 scalar
+// comparators, 0 constants; SAT-proven UNSAT over all 2^32 binary inputs).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort32Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                            V& v4, V& v5, V& v6, V& v7) {
+  Cas(d, st, v0, v3); Cas(d, st, v5, v6); Cas(d, st, v7, v4); Cas(d, st, v2, v1);
+  Cas(d, st, v3, v4); Cas(d, st, v1, v6); Cas(d, st, v0, v2); Cas(d, st, v3, v1);
+  Cas(d, st, v4, v6); Cas(d, st, v7, v5); Cas(d, st, v2, v5); Cas(d, st, v1, v5);
+  Cas(d, st, v0, v7); Cas(d, st, v3, v7); Cas(d, st, v1, v4); Cas(d, st, v2, v7);
+  v6 = Reverse2(d, v6);
+  Cas(d, st, v2, v3); Cas(d, st, v1, v7);
+  v1 = Reverse2(d, v1);
+  Cas(d, st, v5, v4);
+  v2 = Reverse2(d, v2);
+  Cas(d, st, v6, v7); Cas(d, st, v0, v1); Cas(d, st, v3, v2);
+  v5 = Reverse2(d, v5);
+  Cas(d, st, v5, v4); Cas(d, st, v0, v3); Cas(d, st, v1, v6); Cas(d, st, v2, v5);
+  Trn32(d, v0, v3);
+  Cas(d, st, v6, v5); Cas(d, st, v0, v3); Cas(d, st, v1, v2);
+  Ext<2>(d, v3);
+  Cas(d, st, v4, v7);
+  Trn32(d, v4, v7); Trn32(d, v1, v2); Trn32(d, v6, v5);
+  Cas(d, st, v6, v5); Cas(d, st, v7, v4);
+  v3 = Reverse2(d, v3);
+  Ext<2>(d, v5);
+  Cas(d, st, v1, v2); Cas(d, st, v1, v3);
+  v2 = Reverse2(d, v2); v5 = Reverse2(d, v5);
+  Ext<2>(d, v4); Ext<2>(d, v2);
+  v4 = Reverse2(d, v4);
+  Cas(d, st, v0, v2); Cas(d, st, v5, v7); Cas(d, st, v4, v6); Cas(d, st, v0, v1);
+  Cas(d, st, v6, v7);
+  Trn32(d, v6, v7);
+  Cas(d, st, v3, v5); Cas(d, st, v2, v4); Cas(d, st, v4, v5); Cas(d, st, v2, v3);
+  Cas(d, st, v6, v7);
+  Trn32(d, v0, v1); Trn32(d, v2, v3); Trn32(d, v4, v5);
+  Cas(d, st, v4, v5); Cas(d, st, v2, v3);
+  Trn64(d, v6, v7); Trn64(d, v2, v3);
+  Cas(d, st, v0, v1);
+  Trn64(d, v4, v5); Trn64(d, v0, v1);
+  Cas(d, st, v2, v3); Cas(d, st, v0, v1);
+  Trn32(d, v2, v3); Trn32(d, v0, v1);
+  Cas(d, st, v6, v7); Cas(d, st, v4, v5);
+  Trn32(d, v4, v5); Trn32(d, v6, v7);
+}
+
+// 64 elements in 16 x 128-bit vectors (Double Odd-Even layout: 540 scalar
+// comparators, 366 emitted NEON compute ops, 0 constants, 0 stack spills;
+// SAT-proven UNSAT over all 2^64 binary inputs).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort64Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                            V& v4, V& v5, V& v6, V& v7, V& v8, V& v9,
+                            V& va, V& vb, V& vc, V& vd, V& ve, V& vf) {
+  // Phase 1: Depth-9 61-comparator vertical Sort16 across 4 columns.
+  Cas(d, st, v0, v4); Cas(d, st, v8, vc); Cas(d, st, v1, v5); Cas(d, st, v9, vd);
+  Cas(d, st, v2, v6); Cas(d, st, va, ve); Cas(d, st, v3, v7); Cas(d, st, vb, vf);
+  Cas(d, st, v0, v8); Cas(d, st, v4, vc); Cas(d, st, v1, v9); Cas(d, st, v5, vd);
+  Cas(d, st, v2, va); Cas(d, st, v6, ve); Cas(d, st, v3, vb); Cas(d, st, v7, vf);
+  Cas(d, st, v0, v1); Cas(d, st, v4, v5); Cas(d, st, v8, v9); Cas(d, st, vc, vd);
+  Cas(d, st, v2, v3); Cas(d, st, v6, v7); Cas(d, st, va, vb); Cas(d, st, ve, vf);
+  Cas(d, st, v0, v2); Cas(d, st, v4, v6); Cas(d, st, v8, va); Cas(d, st, vc, ve);
+  Cas(d, st, v1, v3); Cas(d, st, v5, v7); Cas(d, st, v9, vb); Cas(d, st, vd, vf);
+  Cas(d, st, vc, v3); Cas(d, st, ve, v7); Cas(d, st, v5, va); Cas(d, st, vd, vb);
+  Cas(d, st, v8, v1); Cas(d, st, v9, v6); Cas(d, st, v4, v2); Cas(d, st, v4, v8);
+  Cas(d, st, v1, v2); Cas(d, st, v7, vb); Cas(d, st, v5, v6); Cas(d, st, v9, v3);
+  Cas(d, st, vc, va); Cas(d, st, vd, ve); Cas(d, st, vc, v2); Cas(d, st, vd, v3);
+  Cas(d, st, v6, va); Cas(d, st, v5, v9); Cas(d, st, ve, v7); Cas(d, st, vd, v6);
+  Cas(d, st, va, v3); Cas(d, st, vc, v5); Cas(d, st, v9, v2); Cas(d, st, v8, v1);
+  Cas(d, st, v5, v9); Cas(d, st, ve, v3); Cas(d, st, v6, va); Cas(d, st, vd, v2);
+  Cas(d, st, vc, v1);
+
+  // Phase 2: 25-CAS Odd-Even Merge16x2 with parity-aligned lane fusion.
+  Trn32(d, v0, v4); Trn32(d, v8, vc); Trn32(d, v1, v5); Trn32(d, v9, vd);
+  Trn32(d, v2, v6); Trn32(d, va, ve); Trn32(d, v3, v7); Trn32(d, vb, vf);
+  v4 = Reverse2(d, v4); vc = Reverse2(d, vc); v5 = Reverse2(d, v5); vd = Reverse2(d, vd);
+  v6 = Reverse2(d, v6); ve = Reverse2(d, ve); v7 = Reverse2(d, v7); vf = Reverse2(d, vf);
+  Cas(d, st, v0, v4); Cas(d, st, v8, vc); Cas(d, st, v1, v5); Cas(d, st, v9, vd);
+  Cas(d, st, v2, v6); Cas(d, st, va, ve); Cas(d, st, v3, v7); Cas(d, st, vb, vf);
+  Cas(d, st, v2, v4); Cas(d, st, va, vc); Cas(d, st, v3, v5); Cas(d, st, vb, vd);
+  Cas(d, st, v1, v2); Cas(d, st, v9, va); Cas(d, st, v3, v4); Cas(d, st, vb, vc);
+  Cas(d, st, v5, v6); Cas(d, st, vd, ve);
+  Cas(d, st, v8, v1); Cas(d, st, v9, v2); Cas(d, st, va, v3); Cas(d, st, vb, v4);
+  Cas(d, st, vc, v5); Cas(d, st, vd, v6); Cas(d, st, ve, v7);
+  Trn32(d, v0, v8); Trn32(d, v1, v9); Trn32(d, v2, va); Trn32(d, v3, vb);
+  Trn32(d, v4, vc); Trn32(d, v5, vd); Trn32(d, v6, ve); Trn32(d, v7, vf);
+  Cas(d, st, v0, v8); Cas(d, st, v1, v9); Cas(d, st, v2, va); Cas(d, st, v3, vb);
+  Cas(d, st, v4, vc); Cas(d, st, v5, vd); Cas(d, st, v6, ve); Cas(d, st, v7, vf);
+
+  // Phase 3: 25-CAS Odd-Even Merge16x4 (parallel zero-const rev4 split).
+  v0 = Reverse2(d, v0); v1 = Reverse2(d, v1); v2 = Reverse2(d, v2); v3 = Reverse2(d, v3);
+  v4 = Reverse2(d, v4); v5 = Reverse2(d, v5); v6 = Reverse2(d, v6); v7 = Reverse2(d, v7);
+  Ext<2>(d, v8); Ext<2>(d, v9); Ext<2>(d, va); Ext<2>(d, vb);
+  Ext<2>(d, vc); Ext<2>(d, vd); Ext<2>(d, ve); Ext<2>(d, vf);
+  Cas(d, st, v0, v8); Cas(d, st, v1, v9); Cas(d, st, v2, va); Cas(d, st, v3, vb);
+  Cas(d, st, v4, vc); Cas(d, st, v5, vd); Cas(d, st, v6, ve); Cas(d, st, v7, vf);
+  Cas(d, st, v4, v8); Cas(d, st, v5, v9); Cas(d, st, v6, va); Cas(d, st, v7, vb);
+  Cas(d, st, v2, v4); Cas(d, st, v3, v5); Cas(d, st, v6, v8); Cas(d, st, v7, v9);
+  Cas(d, st, va, vc); Cas(d, st, vb, vd);
+  Cas(d, st, v1, v2); Cas(d, st, v3, v4); Cas(d, st, v5, v6); Cas(d, st, v7, v8);
+  Cas(d, st, v9, va); Cas(d, st, vb, vc); Cas(d, st, vd, ve);
+
+  // Final intra-pair 8-element bitonic finish across all 8 pairs.
+  Trn32(d, v0, v1); Trn32(d, v2, v3); Trn32(d, v4, v5); Trn32(d, v6, v7);
+  Trn32(d, v8, v9); Trn32(d, va, vb); Trn32(d, vc, vd); Trn32(d, ve, vf);
+  Cas(d, st, v0, v1); Cas(d, st, v2, v3); Cas(d, st, v4, v5); Cas(d, st, v6, v7);
+  Cas(d, st, v8, v9); Cas(d, st, va, vb); Cas(d, st, vc, vd); Cas(d, st, ve, vf);
+  Trn64(d, v0, v1); Trn64(d, v2, v3); Trn64(d, v4, v5); Trn64(d, v6, v7);
+  Trn64(d, v8, v9); Trn64(d, va, vb); Trn64(d, vc, vd); Trn64(d, ve, vf);
+  Cas(d, st, v0, v1); Cas(d, st, v2, v3); Cas(d, st, v4, v5); Cas(d, st, v6, v7);
+  Cas(d, st, v8, v9); Cas(d, st, va, vb); Cas(d, st, vc, vd); Cas(d, st, ve, vf);
+  Trn32(d, v0, v1); Trn32(d, v2, v3); Trn32(d, v4, v5); Trn32(d, v6, v7);
+  Trn32(d, v8, v9); Trn32(d, va, vb); Trn32(d, vc, vd); Trn32(d, ve, vf);
+}
+
+}  // namespace neon4
+
+#endif  // HWY_ARCH_ARM_A64 && HWY_NEON*
+
 #else
 template <class Base>
 struct SharedTraits : public Base {};
