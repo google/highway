@@ -100,6 +100,26 @@ struct TestCount {
   }
 };
 
+// Exercise the 32-bit reduction limit without allocating a multi-GB array.
+// Simulate all lanes matching and check that every partial count fits.
+void TestCountInChunks() {
+  const ScalableTag<uint8_t> d;
+  constexpr size_t kMax = LimitsMax<int32_t>();
+  for (size_t count : {kMax - 1, kMax, kMax + 1, 2 * kMax + 1}) {
+    size_t next = 0;
+    const size_t total = detail::CountInChunks(
+        d, count, [&](size_t offset, size_t n) HWY_ATTR {
+          HWY_ASSERT_EQ(next, offset);
+          HWY_ASSERT_EQ(size_t{0}, offset % Lanes(d));
+          HWY_ASSERT(n != 0 && n <= kMax);
+          next += n;
+          return n;
+        });
+    HWY_ASSERT_EQ(count, total);
+    HWY_ASSERT_EQ(count, next);
+  }
+}
+
 void TestAllCount() {
   ForAllTypes(ForPartialVectors<ForeachCountAndMisalign<TestCount>>());
 }
@@ -214,6 +234,7 @@ HWY_AFTER_NAMESPACE();
 namespace hwy {
 namespace {
 HWY_BEFORE_TEST(CountTest);
+HWY_EXPORT_AND_TEST_P(CountTest, TestCountInChunks);
 HWY_EXPORT_AND_TEST_P(CountTest, TestAllCount);
 HWY_EXPORT_AND_TEST_P(CountTest, TestAllCountIf);
 HWY_EXPORT_AND_TEST_P(CountTest, TestAllLargeMatchingCount);
