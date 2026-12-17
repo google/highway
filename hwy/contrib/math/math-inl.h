@@ -480,7 +480,6 @@ struct ErfImpl<float> {
     defined(_M_FP_FAST)
     if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
       qf = Round(Mul(neg_z, kInvLn2));
-      scale = MulByFloorPow2(kOne, qf);
     } else {
       const Rebind<int32_t, D> di32;
       const auto qi =
@@ -492,9 +491,7 @@ struct ErfImpl<float> {
     const V kMagic = Set(d, +12582912.0f);
     const V qf_magic = MulAdd(neg_z, kInvLn2, kMagic);
     qf = Sub(qf_magic, kMagic);
-    if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
-      scale = MulByFloorPow2(kOne, qf);
-    } else {
+    if constexpr (!(HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86)) {
       const Rebind<uint32_t, D> du32;
       scale = BitCast(
           d, ShiftLeft<23>(Add(BitCast(du32, qf_magic), Set(du32, 127u))));
@@ -515,7 +512,11 @@ struct ErfImpl<float> {
     const V kQ8 = Set(d, +1.025880920E-04f);
     const V poly_q = Estrin(u, kQ0, kQ1, kQ2, kQ3, kQ4, kQ5, kQ6, kQ7, kQ8);
 
-    return NegMulAdd(exp_poly, Mul(poly_q, scale), kOne);
+    if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
+      return NegMulAdd(exp_poly, MulByFloorPow2(poly_q, qf), kOne);
+    } else {
+      return NegMulAdd(exp_poly, Mul(poly_q, scale), kOne);
+    }
   }
 
   // |x| >= 4.0f: erf(x) rounds to +/-1.0f in float32 (exact for |x| >= 3.92f).
