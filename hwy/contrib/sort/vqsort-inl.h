@@ -341,16 +341,19 @@ HWY_INLINE void CopyHalfToPaddedBuf(D d, Traits st, T* HWY_RESTRICT keys,
 
 #endif  // HWY_MEM_OPS_MIGHT_FAULT
 
-#if HWY_ARCH_ARM_A64 &&                                                   \
-    (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES ||      \
-     HWY_TARGET == HWY_NEON_BF16)
+#if HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
 
-// Dedicated 4-lane AArch64 NEON BaseCase for 5..8 (kRows=2) and 9..16 (kRows=4)
-// 32-bit non-KV keys, replacing 8x1 scalar / 8x2 64-bit Sort8Rows dispatch.
+// Dedicated 4-lane AArch64 NEON BaseCase for 32-bit non-KV keys across
+// kRows in {2, 4, 8, 16} (capacities 8, 16, 32, 64). Kept separate from
+// Sort8Rows/Sort16Rows so non-AArch64/64-bit targets are unaffected and so
+// keys are loaded after CopyHalfToPaddedBuf without vector spills.
 template <size_t kRows, class Traits, typename T>
 HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
                                 size_t num_lanes, T* HWY_RESTRICT buf) {
-  static_assert(kRows == 2 || kRows == 4, "Only 2x4 (8) and 4x4 (16)");
+  static_assert(kRows == 2 || kRows == 4 || kRows == 8 || kRows == 16,
+                "Only 2x4 (8), 4x4 (16), 8x4 (32), and 16x4 (64)");
+  static_assert(HWY_MEM_OPS_MIGHT_FAULT == 1,
+                "NEON targets always set HWY_MEM_OPS_MIGHT_FAULT");
   constexpr size_t kLanesPerRow = 4;
   constexpr size_t kMinLanes = kRows / 2 * kLanesPerRow;
   HWY_DASSERT(kMinLanes < num_lanes && num_lanes <= kRows * kLanesPerRow);
@@ -358,55 +361,26 @@ HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
   const CappedTag<T, kLanesPerRow> d;
   using V = Vec<decltype(d)>;
 
+  CopyHalfToPaddedBuf<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
+
   if constexpr (kRows == 2) {
-    V v0, v1;
-#if HWY_MEM_OPS_MIGHT_FAULT
-    CopyHalfToPaddedBuf<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
-    v0 = LoadU(d, keys);
-    v1 = LoadU(d, buf + kLanesPerRow);
-#else
-    (void)buf;
-    v0 = LoadU(d, keys);
-    const V vnum_lanes = Set(d, ConvertScalarTo<T>(num_lanes));
-    const V kIota = Iota(d, static_cast<T>(kMinLanes));
-    const Mask<decltype(d)> m1 = Gt(vnum_lanes, kIota);
-    v1 = MaskedLoadOr(st.LastValue(d), m1, d, keys + kLanesPerRow);
-#endif
+    V v0 = LoadU(d, keys);
+    V v1 = LoadU(d, buf + kLanesPerRow);
     neon4::Sort8Neon4(d, st, v0, v1);
     StoreU(v0, d, keys);
-#if HWY_MEM_OPS_MIGHT_FAULT
     StoreU(v1, d, buf + kLanesPerRow);
     const size_t remaining = num_lanes - kMinLanes;
+    HWY_DASSERT(remaining <= kLanesPerRow);
     HWY_ASSUME(remaining <= kLanesPerRow);
     SafeCopyN(remaining, d, buf + kMinLanes, keys + kMinLanes);
-#else
-    BlendedStore(v1, m1, d, keys + kLanesPerRow);
-#endif
-  } else {
-    V v0, v1, v2, v3;
-#if HWY_MEM_OPS_MIGHT_FAULT
-    CopyHalfToPaddedBuf<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
-    v0 = LoadU(d, keys + 0 * kLanesPerRow);
-    v1 = LoadU(d, keys + 1 * kLanesPerRow);
-    v2 = LoadU(d, buf + 2 * kLanesPerRow);
-    v3 = LoadU(d, buf + 3 * kLanesPerRow);
-#else
-    (void)buf;
-    v0 = LoadU(d, keys + 0 * kLanesPerRow);
-    v1 = LoadU(d, keys + 1 * kLanesPerRow);
-    const V vnum_lanes = Set(d, ConvertScalarTo<T>(num_lanes));
-    const V kIota = Iota(d, static_cast<T>(kMinLanes));
-    const V k1 = Set(d, static_cast<T>(kLanesPerRow));
-    const Mask<decltype(d)> m2 = Gt(vnum_lanes, kIota);
-    const Mask<decltype(d)> m3 = Gt(vnum_lanes, Add(kIota, k1));
-    const V kPadding = st.LastValue(d);
-    v2 = MaskedLoadOr(kPadding, m2, d, keys + 2 * kLanesPerRow);
-    v3 = MaskedLoadOr(kPadding, m3, d, keys + 3 * kLanesPerRow);
-#endif
+  } else if constexpr (kRows == 4) {
+    V v0 = LoadU(d, keys + 0 * kLanesPerRow);
+    V v1 = LoadU(d, keys + 1 * kLanesPerRow);
+    V v2 = LoadU(d, buf + 2 * kLanesPerRow);
+    V v3 = LoadU(d, buf + 3 * kLanesPerRow);
     neon4::Sort16Neon4(d, st, v0, v1, v2, v3);
     StoreU(v0, d, keys + 0 * kLanesPerRow);
     StoreU(v1, d, keys + 1 * kLanesPerRow);
-#if HWY_MEM_OPS_MIGHT_FAULT
     StoreU(v2, d, buf + 2 * kLanesPerRow);
     StoreU(v3, d, buf + 3 * kLanesPerRow);
     size_t i = kMinLanes;
@@ -415,16 +389,84 @@ HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
       i += kLanesPerRow;
     }
     const size_t remaining = num_lanes - i;
+    HWY_DASSERT(remaining <= kLanesPerRow);
+    HWY_ASSUME(remaining <= kLanesPerRow);
+    SafeCopyN(remaining, d, buf + i, keys + i);
+  } else if constexpr (kRows == 8) {
+    V v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
+    V v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
+    V v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
+    V v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
+    V v4 = LoadU(d, buf + 0x4 * kLanesPerRow);
+    V v5 = LoadU(d, buf + 0x5 * kLanesPerRow);
+    V v6 = LoadU(d, buf + 0x6 * kLanesPerRow);
+    V v7 = LoadU(d, buf + 0x7 * kLanesPerRow);
+    neon4::Sort32Neon4(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+    StoreU(v0, d, keys + 0x0 * kLanesPerRow);
+    StoreU(v1, d, keys + 0x1 * kLanesPerRow);
+    StoreU(v2, d, keys + 0x2 * kLanesPerRow);
+    StoreU(v3, d, keys + 0x3 * kLanesPerRow);
+    StoreU(v4, d, buf + 0x4 * kLanesPerRow);
+    StoreU(v5, d, buf + 0x5 * kLanesPerRow);
+    StoreU(v6, d, buf + 0x6 * kLanesPerRow);
+    StoreU(v7, d, buf + 0x7 * kLanesPerRow);
+    size_t i = kMinLanes;
+    HWY_UNROLL(1)
+    for (; i + kLanesPerRow <= num_lanes; i += kLanesPerRow) {
+      StoreU(LoadU(d, buf + i), d, keys + i);
+    }
+    const size_t remaining = num_lanes - i;
+    HWY_DASSERT(remaining < kLanesPerRow);
     HWY_ASSUME(remaining < kLanesPerRow);
     SafeCopyN(remaining, d, buf + i, keys + i);
-#else
-    BlendedStore(v2, m2, d, keys + 2 * kLanesPerRow);
-    BlendedStore(v3, m3, d, keys + 3 * kLanesPerRow);
-#endif
+  } else {
+    V v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
+    V v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
+    V v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
+    V v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
+    V v4 = LoadU(d, keys + 0x4 * kLanesPerRow);
+    V v5 = LoadU(d, keys + 0x5 * kLanesPerRow);
+    V v6 = LoadU(d, keys + 0x6 * kLanesPerRow);
+    V v7 = LoadU(d, keys + 0x7 * kLanesPerRow);
+    V v8 = LoadU(d, buf + 0x8 * kLanesPerRow);
+    V v9 = LoadU(d, buf + 0x9 * kLanesPerRow);
+    V va = LoadU(d, buf + 0xa * kLanesPerRow);
+    V vb = LoadU(d, buf + 0xb * kLanesPerRow);
+    V vc = LoadU(d, buf + 0xc * kLanesPerRow);
+    V vd = LoadU(d, buf + 0xd * kLanesPerRow);
+    V ve = LoadU(d, buf + 0xe * kLanesPerRow);
+    V vf = LoadU(d, buf + 0xf * kLanesPerRow);
+    neon4::Sort64Neon4(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                       vc, vd, ve, vf);
+    StoreU(v0, d, keys + 0x0 * kLanesPerRow);
+    StoreU(v1, d, keys + 0x1 * kLanesPerRow);
+    StoreU(v2, d, keys + 0x2 * kLanesPerRow);
+    StoreU(v3, d, keys + 0x3 * kLanesPerRow);
+    StoreU(v4, d, keys + 0x4 * kLanesPerRow);
+    StoreU(v5, d, keys + 0x5 * kLanesPerRow);
+    StoreU(v6, d, keys + 0x6 * kLanesPerRow);
+    StoreU(v7, d, keys + 0x7 * kLanesPerRow);
+    StoreU(v8, d, buf + 0x8 * kLanesPerRow);
+    StoreU(v9, d, buf + 0x9 * kLanesPerRow);
+    StoreU(va, d, buf + 0xa * kLanesPerRow);
+    StoreU(vb, d, buf + 0xb * kLanesPerRow);
+    StoreU(vc, d, buf + 0xc * kLanesPerRow);
+    StoreU(vd, d, buf + 0xd * kLanesPerRow);
+    StoreU(ve, d, buf + 0xe * kLanesPerRow);
+    StoreU(vf, d, buf + 0xf * kLanesPerRow);
+    size_t i = kMinLanes;
+    HWY_UNROLL(1)
+    for (; i + kLanesPerRow <= num_lanes; i += kLanesPerRow) {
+      StoreU(LoadU(d, buf + i), d, keys + i);
+    }
+    const size_t remaining = num_lanes - i;
+    HWY_DASSERT(remaining < kLanesPerRow);
+    HWY_ASSUME(remaining < kLanesPerRow);
+    SafeCopyN(remaining, d, buf + i, keys + i);
   }
 }
 
-#endif  // HWY_ARCH_ARM_A64 && HWY_NEON*
+#endif  // HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
 
 template <size_t kKeysPerRow, class Traits, typename T>
 HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
@@ -443,16 +485,16 @@ HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
 
   const CappedTag<T, kLanesPerRow> d;
   using V = Vec<decltype(d)>;
-  V v0, v1, v2, v3, v4, v5, v6, v7;
+  V v4, v5, v6, v7;
 
   // At least half the kRows are valid, otherwise a different function would
   // have been called to handle this num_lanes.
+  V v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
+  V v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
+  V v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
+  V v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
 #if HWY_MEM_OPS_MIGHT_FAULT
   CopyHalfToPaddedBuf<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
-  v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
-  v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
-  v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
-  v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
   v4 = LoadU(d, buf + 0x4 * kLanesPerRow);
   v5 = LoadU(d, buf + 0x5 * kLanesPerRow);
   v6 = LoadU(d, buf + 0x6 * kLanesPerRow);
@@ -460,10 +502,6 @@ HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
 #endif  // HWY_MEM_OPS_MIGHT_FAULT
 #if !HWY_MEM_OPS_MIGHT_FAULT || HWY_IDE
   (void)buf;
-  v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
-  v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
-  v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
-  v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
   const V vnum_lanes = Set(d, ConvertScalarTo<T>(num_lanes));
   // First offset where not all vector are guaranteed valid.
   const V kIota = Iota(d, static_cast<T>(kMinLanes));
@@ -483,21 +521,11 @@ HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
   v7 = MaskedLoadOr(kPadding, m7, d, keys + 0x7 * kLanesPerRow);
 #endif  // !HWY_MEM_OPS_MIGHT_FAULT
 
-#if HWY_ARCH_ARM_A64 &&                                                   \
-    (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES ||      \
-     HWY_TARGET == HWY_NEON_BF16)
-  if constexpr (kKeysPerRow == 4 && sizeof(T) == 4 && kLPK == 1 &&
-                !Traits::Is128()) {
-    neon4::Sort32Neon4(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
-  } else
-#endif
-  {
-    Sort8(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  Sort8(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
 
-    // Merge8x2 is a no-op if kKeysPerRow < 2 etc.
-    Merge8x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
-    Merge8x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
-  }
+  // Merge8x2 is a no-op if kKeysPerRow < 2 etc.
+  Merge8x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  Merge8x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
 
   StoreU(v0, d, keys + 0x0 * kLanesPerRow);
   StoreU(v1, d, keys + 0x1 * kLanesPerRow);
@@ -550,21 +578,20 @@ HWY_NOINLINE void Sort16Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
 
   const CappedTag<T, kLanesPerRow> d;
   using V = Vec<decltype(d)>;
-  V v0, v1, v2, v3, v4, v5, v6, v7;
   V v8, v9, va, vb, vc, vd, ve, vf;
 
   // At least half the kRows are valid, otherwise a different function would
   // have been called to handle this num_lanes.
+  V v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
+  V v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
+  V v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
+  V v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
+  V v4 = LoadU(d, keys + 0x4 * kLanesPerRow);
+  V v5 = LoadU(d, keys + 0x5 * kLanesPerRow);
+  V v6 = LoadU(d, keys + 0x6 * kLanesPerRow);
+  V v7 = LoadU(d, keys + 0x7 * kLanesPerRow);
 #if HWY_MEM_OPS_MIGHT_FAULT
   CopyHalfToPaddedBuf<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
-  v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
-  v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
-  v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
-  v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
-  v4 = LoadU(d, keys + 0x4 * kLanesPerRow);
-  v5 = LoadU(d, keys + 0x5 * kLanesPerRow);
-  v6 = LoadU(d, keys + 0x6 * kLanesPerRow);
-  v7 = LoadU(d, keys + 0x7 * kLanesPerRow);
   v8 = LoadU(d, buf + 0x8 * kLanesPerRow);
   v9 = LoadU(d, buf + 0x9 * kLanesPerRow);
   va = LoadU(d, buf + 0xa * kLanesPerRow);
@@ -576,14 +603,6 @@ HWY_NOINLINE void Sort16Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
 #endif  // HWY_MEM_OPS_MIGHT_FAULT
 #if !HWY_MEM_OPS_MIGHT_FAULT || HWY_IDE
   (void)buf;
-  v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
-  v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
-  v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
-  v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
-  v4 = LoadU(d, keys + 0x4 * kLanesPerRow);
-  v5 = LoadU(d, keys + 0x5 * kLanesPerRow);
-  v6 = LoadU(d, keys + 0x6 * kLanesPerRow);
-  v7 = LoadU(d, keys + 0x7 * kLanesPerRow);
   const V vnum_lanes = Set(d, ConvertScalarTo<T>(num_lanes));
   // First offset where not all vector are guaranteed valid.
   const V kIota = Iota(d, static_cast<T>(kMinLanes));
@@ -613,31 +632,19 @@ HWY_NOINLINE void Sort16Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
   vf = MaskedLoadOr(kPadding, mf, d, keys + 0xf * kLanesPerRow);
 #endif  // !HWY_MEM_OPS_MIGHT_FAULT
 
-#if HWY_ARCH_ARM_A64 &&                                                   \
-    (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES ||      \
-     HWY_TARGET == HWY_NEON_BF16)
-  if constexpr (kKeysPerRow == 4 && sizeof(T) == 4 && kLPK == 1 &&
-                !Traits::Is128()) {
-    neon4::Sort64Neon4(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                       vc, vd, ve, vf);
-  } else
-#endif
-  {
-    Sort16(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc, vd, ve,
-           vf);
+  Sort16(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc, vd, ve, vf);
 
-    // Merge16x4 is a no-op if kKeysPerRow < 4 etc.
-    Merge16x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                           vc, vd, ve, vf);
-    Merge16x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                           vc, vd, ve, vf);
-    Merge16x8<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                           vc, vd, ve, vf);
+  // Merge16x4 is a no-op if kKeysPerRow < 4 etc.
+  Merge16x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
+  Merge16x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
+  Merge16x8<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
 #if !HWY_COMPILER_MSVC && !HWY_IS_DEBUG_BUILD
-    Merge16x16<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va,
-                            vb, vc, vd, ve, vf);
+  Merge16x16<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                          vc, vd, ve, vf);
 #endif
-  }
 
   StoreU(v0, d, keys + 0x0 * kLanesPerRow);
   StoreU(v1, d, keys + 0x1 * kLanesPerRow);
@@ -718,9 +725,7 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
   constexpr size_t kMaxKeysPerVector = MaxLanes(d) / kLPK;
 
   using FuncPtr = decltype(&Sort2To2<Traits, T>);
-#if HWY_ARCH_ARM_A64 &&                                                   \
-    (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES ||      \
-     HWY_TARGET == HWY_NEON_BF16)
+#if HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
   constexpr bool kUseNeon32x4 =
       (sizeof(T) == 4) && (kLPK == 1) && !Traits::Is128() &&
       (kMaxKeysPerVector == 4);
@@ -731,8 +736,8 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
         /* <= 4 */ &Sort3To4<Traits, T>,
         /* <= 8 */ &SortNeon4Rows<2, Traits, T>,
         /* <= 16 */ &SortNeon4Rows<4, Traits, T>,
-        /* <= 32 */ &Sort8Rows<4, Traits, T>,
-        /* <= 64 */ &Sort16Rows<4, Traits, T>,
+        /* <= 32 */ &SortNeon4Rows<8, Traits, T>,
+        /* <= 64 */ &SortNeon4Rows<16, Traits, T>,
     };
     funcs_neon[ceil_log2](st, keys, num_lanes, buf);
     return;

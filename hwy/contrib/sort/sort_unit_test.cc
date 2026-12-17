@@ -183,6 +183,8 @@ static HWY_NOINLINE void TestBaseCaseAscDesc() {
   std::vector<size_t> lengths;
   lengths.push_back(HWY_MAX(1, N1));
   lengths.push_back(3 * N1);
+  if ((base_case_num / 8) % N1 == 0) lengths.push_back(base_case_num / 8);
+  if ((base_case_num / 4) % N1 == 0) lengths.push_back(base_case_num / 4);
   lengths.push_back(base_case_num / 2);
   lengths.push_back(base_case_num / 2 + N1);
   lengths.push_back(base_case_num - N1);
@@ -263,6 +265,8 @@ static HWY_NOINLINE void TestBaseCase01() {
   std::vector<size_t> lengths;
   lengths.push_back(HWY_MAX(1, N1));
   lengths.push_back(3 * N1);
+  if ((base_case_num / 8) % N1 == 0) lengths.push_back(base_case_num / 8);
+  if ((base_case_num / 4) % N1 == 0) lengths.push_back(base_case_num / 4);
   lengths.push_back(base_case_num / 2);
   lengths.push_back(base_case_num / 2 + N1);
   lengths.push_back(base_case_num - N1);

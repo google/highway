@@ -892,9 +892,7 @@ HWY_NOINLINE void SortingNetwork(Traits st, T* HWY_RESTRICT buf, size_t cols) {
   StoreU(vf, d, buf + 0xf * cols);
 }
 
-#if HWY_ARCH_ARM_A64 &&                                                   \
-    (HWY_TARGET == HWY_NEON || HWY_TARGET == HWY_NEON_WITHOUT_AES ||      \
-     HWY_TARGET == HWY_NEON_BF16)
+#if HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
 
 // Full-width 4-lane AArch64 NEON sorting networks for 32-bit non-KV keys
 // (int32_t, uint32_t, float; both ascending and descending via st.Sort2).
@@ -1113,7 +1111,7 @@ HWY_INLINE void Sort64Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
 
 }  // namespace neon4
 
-#endif  // HWY_ARCH_ARM_A64 && HWY_NEON*
+#endif  // HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
 
 #else
 template <class Base>
