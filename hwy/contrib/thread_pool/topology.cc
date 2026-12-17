@@ -1053,12 +1053,13 @@ bool InitCachesSysfs(Caches& caches) {
 #elif HWY_OS_WIN
 
 bool InitCachesWin(Caches& caches) {
-  std::vector<hwy::Topology::LP> lps(TotalLogicalProcessors());
-  std::vector<PerPackage> per_package = AssignPackageIndices(lps);
-  if (per_package.empty()) return false;
-  AssignCoreSmtIndices(lps, per_package);
+  // LPs of each core. A core is always within a single processor group.
+  std::vector<GROUP_AFFINITY> cores;
+  (void)ForEachSLPI(RelationProcessorCore, [&cores](const SLPI& info) {
+    cores.push_back(info.Processor.GroupMask[0]);
+  });
 
-  (void)ForEachSLPI(RelationCache, [&lps, &caches](const SLPI& info) {
+  (void)ForEachSLPI(RelationCache, [&cores, &caches](const SLPI& info) {
     const CACHE_RELATIONSHIP& cr = info.Cache;
     if (cr.Type != CacheUnified && cr.Type != CacheData) return;
     if (1 <= cr.Level && cr.Level <= 3) {
@@ -1072,14 +1073,19 @@ bool InitCachesWin(Caches& caches) {
                             ? Cache::kMaxAssociativity
                             : cr.Associativity;
 
-      // How many cores share this cache? Only count the first LP of each core.
-      // Dividing by the number of LPs per core is not possible because it
-      // differs between the P- and E-cores of hybrid CPUs.
+      // How many cores share this cache? Count the cores with any LP in it.
+      // Dividing its number of LPs by the LPs per core is not possible because
+      // that differs between the P- and E-cores of hybrid CPUs.
       size_t shared_with = 0;
-      ForeachBit(GroupCount(cr), cr.GroupMasks, lps, __LINE__,
-                 [&shared_with](size_t lp, std::vector<Topology::LP>& lps) {
-                   shared_with += lps[lp].smt == 0;
-                 });
+      for (const GROUP_AFFINITY& core : cores) {
+        for (size_t i = 0; i < GroupCount(cr); ++i) {
+          if (cr.GroupMasks[i].Group == core.Group &&
+              (cr.GroupMasks[i].Mask & core.Mask) != 0) {
+            ++shared_with;
+            break;
+          }
+        }
+      }
       if (shared_with == 0) {
         HWY_WARN("no cores sharing L%u, setting to 1\n", cr.Level);
         shared_with = 1;

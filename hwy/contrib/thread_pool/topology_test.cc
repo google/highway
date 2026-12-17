@@ -161,6 +161,7 @@ TEST(TopologyTest, TestCoresSharingL3) {
   bool found = false;
   for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION& l3 : infos) {
     if (l3.Relationship != RelationCache || l3.Cache.Level != 3) continue;
+    if (l3.Cache.Type != CacheUnified && l3.Cache.Type != CacheData) continue;
     size_t num_cores = 0;
     for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION& core : infos) {
       num_cores += core.Relationship == RelationProcessorCore &&
