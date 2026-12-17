@@ -678,6 +678,33 @@ struct TestNearestIntInRange {
         di, Set(di, kHighestInRangeIntVal),
         NearestIntInRange(di, Set(d_from, kHighestInRangeFltVal)));
 
+    // Rounding carry across MantissaEnd<TFrom>() (largest non-integer floats).
+    const double kMantEnd = ConvertScalarTo<double>(MantissaEnd<TFrom>());
+    const TI kMantEndInt = static_cast<TI>(kMantEnd);
+    const double kMantInputs[] = {
+        -kMantEnd,       -(kMantEnd - 0.5), -(kMantEnd - 1.0),
+        -(kMantEnd - 1.5), kMantEnd - 1.5,  kMantEnd - 1.0,
+        kMantEnd - 0.5,  kMantEnd,
+    };
+    const TI kMantExpected[] = {
+        static_cast<TI>(-kMantEndInt),
+        static_cast<TI>(-kMantEndInt),
+        static_cast<TI>(-(kMantEndInt - 1)),
+        static_cast<TI>(-(kMantEndInt - 2)),
+        static_cast<TI>(kMantEndInt - 2),
+        static_cast<TI>(kMantEndInt - 1),
+        kMantEndInt,
+        kMantEndInt,
+    };
+    static_assert(sizeof(kMantInputs) / sizeof(kMantInputs[0]) ==
+                      sizeof(kMantExpected) / sizeof(kMantExpected[0]),
+                  "kMantInputs and kMantExpected must have the same length");
+    for (size_t i = 0; i < sizeof(kMantInputs) / sizeof(kMantInputs[0]); ++i) {
+      const TFrom val = ConvertScalarTo<TFrom>(kMantInputs[i]);
+      HWY_ASSERT_VEC_EQ(di, Set(di, kMantExpected[i]),
+                        NearestIntInRange(di, Set(d_from, val)));
+    }
+
     const size_t N = Lanes(d_from);
     auto from_lanes = AllocateAligned<TFrom>(N);
     auto expected = AllocateAligned<TI>(N);

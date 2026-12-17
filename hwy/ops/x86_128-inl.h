@@ -14444,28 +14444,30 @@ static HWY_INLINE VFromD<DI64> SSE2NearestI64InRange(
   const RebindToUnsigned<DI64> du64;
   using VI64 = VFromD<decltype(di64)>;
 
+  const auto abs_v = Abs(v);
   const auto mant_end = Set(df64, MantissaEnd<double>());
-  const auto is_small = Lt(Abs(v), mant_end);
+  const auto is_small = Lt(abs_v, mant_end);
 
-  const auto adj_v = Max(v, Set(df64, -9223372036854775808.0)) +
-                     IfThenElseZero(is_small, CopySignToAbs(mant_end, v));
-  const auto adj_v_biased_exp =
-      And(BitCast(di64, ShiftRight<52>(BitCast(du64, adj_v))),
-          Set(di64, int64_t{0x7FF}));
+  // Adding 2^52 to |v| < 2^52 rounds to nearest-even integer. Clamping
+  // |v| <= 2^63 yields INT64_MIN for v <= -2^63 (required by NearestInt) and
+  // ensures adj_v >= 2^52 with sign bit 0.
+  const auto adj_v = Min(abs_v, Set(df64, 9223372036854775808.0)) +
+                     IfThenElseZero(is_small, mant_end);
+  const VI64 adj_v_bits = BitCast(di64, adj_v);
+  const VI64 diff = adj_v_bits - BitCast(di64, mant_end);
+  const VI64 shift_int = BitCast(di64, ShiftRight<52>(BitCast(du64, diff)));
 
-  // We can simply subtract 1075 from adj_v_biased_exp[i] to get shift_int since
-  // adj_v_biased_exp[i] is at least 1075
-  const VI64 shift_int = adj_v_biased_exp + Set(di64, int64_t{-1075});
+  const VI64 implicit_bit = Set(di64, 1LL << 52);
+  const VI64 int53 = (adj_v_bits & Set(di64, (1LL << 52) - 1)) | implicit_bit;
+  const VI64 shifted = int53 << shift_int;
 
-  const VI64 mantissa = BitCast(di64, adj_v) & Set(di64, (1LL << 52) - 1);
-  // Include implicit 1-bit if is_small[i] is 0. NOTE: the shift count may
-  // exceed 63; we rely on x86 returning zero in that case.
-  const VI64 int53 = mantissa | IfThenZeroElse(RebindMask(di64, is_small),
-                                               Set(di64, 1LL << 52));
-
+  // Subtract the 2^52 offset added for is_small lanes (which carries to 2^53
+  // when |v| == 2^52 - 0.5), fused with two's-complement negation:
+  //   sign_mask ==  0: shifted - offset
+  //   sign_mask == -1: (~shifted) - (~offset) = offset - shifted
+  const VI64 offset = IfThenElseZero(RebindMask(di64, is_small), implicit_bit);
   const VI64 sign_mask = BroadcastSignBit(BitCast(di64, v));
-  // If the input was negative, negate the integer (two's complement).
-  return ((int53 << shift_int) ^ sign_mask) - sign_mask;
+  return (shifted ^ sign_mask) - (offset ^ sign_mask);
 }
 #endif  // !HWY_ARCH_X86_64 || HWY_TARGET <= HWY_AVX2
 

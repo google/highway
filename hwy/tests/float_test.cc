@@ -313,9 +313,13 @@ AlignedPtr<T> RoundTestCases(T /*unused*/, D d, size_t& padded) {
       ConvertScalarTo<T>(4), ConvertScalarTo<T>(-32),
       // positive near limit
       ConvertScalarTo<T>(MantissaEnd<T>() - ConvertScalarTo<T>(1.5)),
+      ConvertScalarTo<T>(MantissaEnd<T>() - ConvertScalarTo<T>(0.5)),
+      MantissaEnd<T>(),
       ConvertScalarTo<T>(MantissaEnd<T>() + ConvertScalarTo<T>(1.5)),
       // negative near limit
       ConvertScalarTo<T>(-MantissaEnd<T>() - ConvertScalarTo<T>(1.5)),
+      ConvertScalarTo<T>(-MantissaEnd<T>()),
+      ConvertScalarTo<T>(-MantissaEnd<T>() + ConvertScalarTo<T>(0.5)),
       ConvertScalarTo<T>(-MantissaEnd<T>() + ConvertScalarTo<T>(1.5)),
       // positive tiebreak
       ConvertScalarTo<T>(1.5), ConvertScalarTo<T>(2.5),
