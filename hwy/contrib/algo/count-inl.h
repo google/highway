@@ -40,19 +40,22 @@ namespace detail {
 // a partial vector, so CountIf sees the same groups of lanes as before.
 template <class D, class Func>
 size_t CountInChunks(D d, size_t count, const Func& count_chunk) {
-  size_t offset = 0;
-  size_t total = 0;
-  if constexpr (sizeof(TFromD<D>) <= 4) {
-    constexpr size_t kMax = LimitsMax<int32_t>();
-    if (HWY_UNLIKELY(count > kMax)) {
-      const size_t chunk = RoundDownTo(kMax, 4 * Lanes(d));
-      do {
-        total += count_chunk(offset, chunk);
-        offset += chunk;
-      } while (count - offset > kMax);
-    }
+  if constexpr (sizeof(TFromD<D>) > 4) {
+    return count_chunk(0, count);
+  } else {
+    constexpr size_t kMax = static_cast<size_t>(LimitsMax<int32_t>());
+    size_t offset = 0;
+    size_t total = 0;
+    do {
+      const size_t remaining = count - offset;
+      const size_t n = HWY_LIKELY(remaining <= kMax)
+                           ? remaining
+                           : RoundDownTo(kMax, 4 * Lanes(d));
+      total += count_chunk(offset, n);
+      offset += n;
+    } while (HWY_UNLIKELY(offset < count));
+    return total;
   }
-  return total + count_chunk(offset, count - offset);
 }
 
 template <class D, typename T>
