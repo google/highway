@@ -382,17 +382,22 @@ struct TestRearrangeToOddPlusEven {
 
     const auto expected = AllocateAligned<TW>(NW);
     HWY_ASSERT(expected);
+    // bfloat16_t represents every integer only up to 256, and RVV (LMUL=8,
+    // VLEN >= 1024) has more than 128 wide lanes, so cap the inputs.
+    constexpr size_t kMax = 256;
     for (size_t iw = 0; iw < NW; ++iw) {
       const size_t in = iw * 2;  // even, odd is +1
       const size_t a0 = 1 + in;
       const size_t b0 = 1 + 2 * NW - a0;
       const size_t a1 = a0 + 1;
       const size_t b1 = b0 - 1;
-      expected[iw] = static_cast<TW>(a0 * b0 + a1 * b1);
+      expected[iw] = static_cast<TW>(HWY_MIN(a0, kMax) * HWY_MIN(b0, kMax) +
+                                     HWY_MIN(a1, kMax) * HWY_MIN(b1, kMax));
     }
 
-    const VW up0 = Iota(dw, 1);
-    const VW up1 = Iota(dw, 1 + NW);
+    const VW max = Set(dw, ConvertScalarTo<TW>(kMax));
+    const VW up0 = Min(max, Iota(dw, 1));
+    const VW up1 = Min(max, Iota(dw, 1 + NW));
     // We will compute i * (N-i) to avoid per-lane overflow.
     const VW down0 = Reverse(dw, up1);
     const VW down1 = Reverse(dw, up0);
