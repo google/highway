@@ -244,12 +244,16 @@
 // nielskm: GCC does not support '#pragma GCC unroll' without the factor.
 #define HWY_UNROLL(factor) HWY_PRAGMA(GCC unroll factor)
 #define HWY_DEFAULT_UNROLL HWY_UNROLL(4)
+// GCC lacks '#pragma GCC nounroll'; a factor of 1 disables unrolling.
+#define HWY_NOUNROLL HWY_UNROLL(1)
 #elif HWY_COMPILER_CLANG || HWY_COMPILER_ICC || HWY_COMPILER_ICX
 #define HWY_UNROLL(factor) HWY_PRAGMA(unroll factor)
 #define HWY_DEFAULT_UNROLL HWY_UNROLL()
+#define HWY_NOUNROLL HWY_PRAGMA(nounroll)
 #else
 #define HWY_UNROLL(factor)
 #define HWY_DEFAULT_UNROLL
+#define HWY_NOUNROLL
 #endif
 
 #if HWY_COMPILER_CLANG
