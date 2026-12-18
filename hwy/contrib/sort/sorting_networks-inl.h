@@ -892,7 +892,7 @@ HWY_NOINLINE void SortingNetwork(Traits st, T* HWY_RESTRICT buf, size_t cols) {
   StoreU(vf, d, buf + 0xf * cols);
 }
 
-#if VQSORT_USE_32X4
+#if VQSORT_USE_FIXED128
 
 // Full-width 4-lane 128-bit SIMD sorting networks for 32-bit non-KV keys
 // (int32_t, uint32_t, float; both ascending and descending via st.Sort2).
@@ -1115,7 +1115,143 @@ HWY_INLINE void Sort64_32x4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
 
 }  // namespace net32x4
 
-#endif  // VQSORT_USE_32X4
+// Full-width 2-lane 128-bit SIMD sorting networks for 64-bit keys (int64_t,
+// uint64_t, double, K32V32, and 32-bit VQArgSort; ascending and descending via
+// st.Sort2). Each network sorts two independent columns vertically using
+// Sort4/Sort8/Sort16, transposes columns into separate registers, runs a
+// vertical Batcher Odd-Even merge, and finishes with a full-width streaming
+// Odd-Even cleanup (0 constants, 0 half-utilized comparators). Formally proven
+// via exhaustive 0-1 / 8! permutation checks (N=8, 16) and CaDiCaL SAT UNSAT
+// over 2^32 binary inputs (N=32).
+namespace net64x2 {
+
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Cas(D d, Traits st, V& a, V& b) {
+  st.template Sort2<PairLayout::kIndependent>(d, a, b);
+}
+
+template <class D, class V = Vec<D>>
+HWY_INLINE void Trn64(D d, V& a, V& b) {
+  const V t0 = ConcatLowerLower(d, b, a);
+  const V t1 = ConcatUpperUpper(d, b, a);
+  a = t0;
+  b = t1;
+}
+
+// Streaming Odd-Even cleanup step comparing (d_{2k}, e_{2k+1}) and
+// (d_{2k+1}, e_{2k+2}) in full 2-lane width while keeping only `prev_e` live
+// across consecutive pairs.
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void OddEvenFinishStep(D d, Traits st, V ua, V ub, V uc, V& prev_e,
+                                  V& out0, V& out1) {
+  V dk = ConcatUpperUpper(d, ub, ua);
+  V ek = ConcatLowerLower(d, uc, ub);
+  Cas(d, st, dk, ek);
+  out0 = ConcatLowerUpper(d, dk, prev_e);
+  out1 = ConcatUpperLower(d, dk, ek);
+  prev_e = ek;
+}
+
+// 8 elements in 4 x 128-bit vectors (10 vector Cas = 20 scalar comparators,
+// 10 single-op shuffles, 0 constants).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort8_64x2(D d, Traits st, V& v0, V& v1, V& v2, V& v3) {
+  detail::Sort4(d, st, v0, v1, v2, v3);
+  Trn64(d, v0, v1);
+  Trn64(d, v2, v3);
+  // Vertical Batcher Odd-Even merge on [v0, v2, v1, v3].
+  Cas(d, st, v0, v1);
+  Cas(d, st, v2, v3);
+  Cas(d, st, v2, v1);
+
+  const V u0 = v0, u1 = v2, u2 = v1;
+  V u3 = v3;
+  V d0 = ConcatUpperUpper(d, u1, u0);
+  V e0 = ConcatLowerLower(d, u2, u1);
+  Cas(d, st, d0, e0);
+  v0 = ConcatLowerLower(d, d0, u0);
+  v1 = ConcatUpperLower(d, d0, e0);
+
+  V d1 = ConcatUpperUpper(d, u3, u2);
+  Cas(d, st, d1, u3);
+  v2 = ConcatLowerUpper(d, d1, e0);
+  v3 = u3;
+}
+
+// 16 elements in 8 x 128-bit vectors (32 vector Cas = 64 scalar comparators,
+// 22 single-op shuffles, 0 constants).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort16_64x2(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                            V& v4, V& v5, V& v6, V& v7) {
+  detail::Sort8(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  Trn64(d, v0, v1);
+  Trn64(d, v2, v3);
+  Trn64(d, v4, v5);
+  Trn64(d, v6, v7);
+  // Vertical Batcher Odd-Even merge on [v0, v2, v4, v6, v1, v3, v5, v7].
+  Cas(d, st, v0, v1); Cas(d, st, v2, v3); Cas(d, st, v4, v5); Cas(d, st, v6, v7);
+  Cas(d, st, v4, v1); Cas(d, st, v6, v3);
+  Cas(d, st, v2, v4); Cas(d, st, v6, v1); Cas(d, st, v3, v5);
+
+  const V u0 = v0, u1 = v2, u2 = v4, u3 = v6;
+  const V u4 = v1, u5 = v3, u6 = v5;
+  V u7 = v7;
+  V d0 = ConcatUpperUpper(d, u1, u0);
+  V prev_e = ConcatLowerLower(d, u2, u1);
+  Cas(d, st, d0, prev_e);
+  v0 = ConcatLowerLower(d, d0, u0);
+  v1 = ConcatUpperLower(d, d0, prev_e);
+  OddEvenFinishStep(d, st, u2, u3, u4, prev_e, v2, v3);
+  OddEvenFinishStep(d, st, u4, u5, u6, prev_e, v4, v5);
+  V d3 = ConcatUpperUpper(d, u7, u6);
+  Cas(d, st, d3, u7);
+  v6 = ConcatLowerUpper(d, d3, prev_e);
+  v7 = u7;
+}
+
+// 32 elements in 16 x 128-bit vectors (93 vector Cas = 186 scalar comparators,
+// 46 single-op shuffles, 0 constants; SAT-proven UNSAT over 2^32 inputs).
+template <class D, class Traits, class V = Vec<D>>
+HWY_INLINE void Sort32_64x2(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                            V& v4, V& v5, V& v6, V& v7, V& v8, V& v9,
+                            V& va, V& vb, V& vc, V& vd, V& ve, V& vf) {
+  detail::Sort16(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc, vd,
+                 ve, vf);
+  Trn64(d, v0, v1); Trn64(d, v2, v3); Trn64(d, v4, v5); Trn64(d, v6, v7);
+  Trn64(d, v8, v9); Trn64(d, va, vb); Trn64(d, vc, vd); Trn64(d, ve, vf);
+  // Vertical Batcher Odd-Even merge on
+  // [v0, v2, v4, v6, v8, va, vc, ve, v1, v3, v5, v7, v9, vb, vd, vf].
+  Cas(d, st, v0, v1); Cas(d, st, v2, v3); Cas(d, st, v4, v5); Cas(d, st, v6, v7);
+  Cas(d, st, v8, v9); Cas(d, st, va, vb); Cas(d, st, vc, vd); Cas(d, st, ve, vf);
+  Cas(d, st, v8, v1); Cas(d, st, va, v3); Cas(d, st, vc, v5); Cas(d, st, ve, v7);
+  Cas(d, st, v4, v8); Cas(d, st, v6, va); Cas(d, st, vc, v1); Cas(d, st, ve, v3);
+  Cas(d, st, v5, v9); Cas(d, st, v7, vb);
+  Cas(d, st, v2, v4); Cas(d, st, v6, v8); Cas(d, st, va, vc); Cas(d, st, ve, v1);
+  Cas(d, st, v3, v5); Cas(d, st, v7, v9); Cas(d, st, vb, vd);
+
+  const V u0 = v0, u1 = v2, u2 = v4, u3 = v6, u4 = v8, u5 = va, u6 = vc, u7 = ve;
+  const V u8 = v1, u9 = v3, ua = v5, ub = v7, uc = v9, ud = vb, ue = vd;
+  V uf = vf;
+  V d0 = ConcatUpperUpper(d, u1, u0);
+  V prev_e = ConcatLowerLower(d, u2, u1);
+  Cas(d, st, d0, prev_e);
+  v0 = ConcatLowerLower(d, d0, u0);
+  v1 = ConcatUpperLower(d, d0, prev_e);
+  OddEvenFinishStep(d, st, u2, u3, u4, prev_e, v2, v3);
+  OddEvenFinishStep(d, st, u4, u5, u6, prev_e, v4, v5);
+  OddEvenFinishStep(d, st, u6, u7, u8, prev_e, v6, v7);
+  OddEvenFinishStep(d, st, u8, u9, ua, prev_e, v8, v9);
+  OddEvenFinishStep(d, st, ua, ub, uc, prev_e, va, vb);
+  OddEvenFinishStep(d, st, uc, ud, ue, prev_e, vc, vd);
+  V d7 = ConcatUpperUpper(d, uf, ue);
+  Cas(d, st, d7, uf);
+  ve = ConcatLowerUpper(d, d7, prev_e);
+  vf = uf;
+}
+
+}  // namespace net64x2
+
+#endif  // VQSORT_USE_FIXED128
 
 #else
 template <class Base>
