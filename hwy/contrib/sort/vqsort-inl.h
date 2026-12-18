@@ -309,7 +309,7 @@ HWY_INLINE void Sort3To4(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
 
 template <size_t kRows, size_t kLanesPerRow, class D, class Traits,
           typename T = TFromD<D>>
-HWY_INLINE void CopyHalfToPaddedBuf(D d, Traits st, T* HWY_RESTRICT keys,
+HWY_INLINE void CopyHalfToPaddedBuf(D /* d */, Traits st, T* HWY_RESTRICT keys,
                                     size_t num_lanes, T* HWY_RESTRICT buf) {
   constexpr size_t kMinLanes = kRows / 2 * kLanesPerRow;
   // Must cap for correctness: we will load up to the last valid lane, so
@@ -317,26 +317,26 @@ HWY_INLINE void CopyHalfToPaddedBuf(D d, Traits st, T* HWY_RESTRICT keys,
   const CappedTag<T, kMinLanes> dmax;
   const size_t Nmax = Lanes(dmax);
   HWY_DASSERT(Nmax < num_lanes);
+  HWY_DASSERT(kMinLanes % Nmax == 0);
   HWY_ASSUME(Nmax <= kMinLanes);
 
-  // Fill with padding - last in sort order, not copied to keys.
+  // Unconditionally fill the upper half of `buf` with padding to avoid a
+  // data-dependent branch; the forward copy below overwrites valid lanes.
   const Vec<decltype(dmax)> kPadding = st.LastValue(dmax);
-
-  // Rounding down allows aligned stores, which are typically faster.
-  size_t i = num_lanes & ~(Nmax - 1);
-  HWY_ASSUME(i != 0);  // because Nmax <= num_lanes; avoids branch
-  do {
+  for (size_t i = kMinLanes; i < kRows * kLanesPerRow; i += Nmax) {
     Store(kPadding, dmax, buf + i);
-    i += Nmax;
-    // Initialize enough for the last vector even if Nmax > kLanesPerRow.
-  } while (i < (kRows - 1) * kLanesPerRow + Lanes(d));
+  }
 
-  // Ensure buf contains all we will read, and perhaps more before.
-  ptrdiff_t end = static_cast<ptrdiff_t>(num_lanes);
-  do {
-    end -= static_cast<ptrdiff_t>(Nmax);
-    StoreU(LoadU(dmax, keys + end), dmax, buf + end);
-  } while (end > static_cast<ptrdiff_t>(kRows / 2 * kLanesPerRow));
+  // Copy valid lanes forwards with aligned stores so subsequent row loads from
+  // `buf` forward cleanly without store-to-load forwarding stalls.
+  size_t i = kMinLanes;
+  for (; i <= num_lanes - Nmax; i += Nmax) {
+    Store(LoadU(dmax, keys + i), dmax, buf + i);
+  }
+  if (i < num_lanes) {
+    const size_t last = num_lanes - Nmax;
+    StoreU(LoadU(dmax, keys + last), dmax, buf + last);
+  }
 }
 
 #endif  // HWY_MEM_OPS_MIGHT_FAULT
@@ -477,6 +477,140 @@ HWY_NOINLINE void Sort32x4Rows(Traits st, T* HWY_RESTRICT keys,
 
 #endif  // VQSORT_USE_32X4
 
+template <size_t kKeysPerRow, class D, class Traits, class V>
+HWY_INLINE void SortAndMerge8Impl(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                                  V& v4, V& v5, V& v6, V& v7) {
+  Sort8(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  // Merge8x2 is a no-op if kKeysPerRow < 2 etc.
+  Merge8x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  Merge8x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+}
+
+template <size_t kKeysPerRow, class D, class Traits, class V>
+HWY_INLINE void SortAndMerge16Impl(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                                   V& v4, V& v5, V& v6, V& v7, V& v8, V& v9,
+                                   V& va, V& vb, V& vc, V& vd, V& ve, V& vf) {
+  Sort16(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc, vd, ve, vf);
+  // Merge16x4 is a no-op if kKeysPerRow < 4 etc.
+  Merge16x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
+  Merge16x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
+  Merge16x8<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
+#if !HWY_COMPILER_MSVC && !HWY_IS_DEBUG_BUILD
+  Merge16x16<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                          vc, vd, ve, vf);
+#endif
+}
+
+// On pre-AVX3 x86, uint64_t comparisons require XORing both operands with the
+// sign bit. Flipping once before and after the sorting network eliminates two
+// vpxor instructions from every comparator in Sort8/Sort16/Merge.
+enum class NetworkSignMode {
+  kNative,
+  kFlipU64SignBit,
+};
+
+template <class Traits>
+struct SignedNetworkTraits {
+  static constexpr NetworkSignMode kMode = NetworkSignMode::kNative;
+  using Type = Traits;
+};
+#if HWY_AVX3 < HWY_TARGET && HWY_TARGET <= HWY_SSSE3
+template <>
+struct SignedNetworkTraits<SharedTraits<TraitsLane<OrderAscending<uint64_t>>>> {
+  static constexpr NetworkSignMode kMode = NetworkSignMode::kFlipU64SignBit;
+  using Type = SharedTraits<TraitsLane<OrderAscending<int64_t>>>;
+};
+template <>
+struct SignedNetworkTraits<
+    SharedTraits<TraitsLane<OrderDescending<uint64_t>>>> {
+  static constexpr NetworkSignMode kMode = NetworkSignMode::kFlipU64SignBit;
+  using Type = SharedTraits<TraitsLane<OrderDescending<int64_t>>>;
+};
+#endif
+
+template <NetworkSignMode kMode>
+struct NetworkRunner {
+  template <size_t kKeysPerRow, class D, class Traits, class V>
+  static HWY_INLINE void Run8(D d, Traits st, V& v0, V& v1, V& v2, V& v3, V& v4,
+                              V& v5, V& v6, V& v7) {
+    SortAndMerge8Impl<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  }
+  template <size_t kKeysPerRow, class D, class Traits, class V>
+  static HWY_INLINE void Run16(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                               V& v4, V& v5, V& v6, V& v7, V& v8, V& v9, V& va,
+                               V& vb, V& vc, V& vd, V& ve, V& vf) {
+    SortAndMerge16Impl<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8,
+                                    v9, va, vb, vc, vd, ve, vf);
+  }
+  template <class D, class Traits, class V>
+  static HWY_INLINE V RunMedianOf3(D d, Traits st, V v0, V v1, V v2) {
+    st.Sort2(d, v0, v2);
+    v1 = st.Last(d, v0, v1);
+    v1 = st.First(d, v1, v2);
+    return v1;
+  }
+};
+
+template <>
+struct NetworkRunner<NetworkSignMode::kFlipU64SignBit> {
+  template <size_t kRows, size_t kKeysPerRow, class D, class Traits, class V,
+            class... Vs>
+  struct FlippedCall {
+    template <class... VIs>
+    static HWY_INLINE void Call(D d, V sign, Vs&... vs, VIs... is) {
+      const typename SignedNetworkTraits<Traits>::Type st_i;
+      const RebindToSigned<D> di;
+      if constexpr (kRows == 8) {
+        SortAndMerge8Impl<kKeysPerRow>(di, st_i, is...);
+      } else {
+        SortAndMerge16Impl<kKeysPerRow>(di, st_i, is...);
+      }
+      ((vs = Xor(BitCast(d, is), sign)), ...);
+    }
+  };
+
+  template <size_t kRows, size_t kKeysPerRow, class D, class Traits, class V,
+            class... Vs>
+  static HWY_INLINE void WithSignFlip(D d, Traits /* st */, Vs&... vs) {
+    const RebindToSigned<D> di;
+    const V sign = Set(d, uint64_t{1} << 63);
+    FlippedCall<kRows, kKeysPerRow, D, Traits, V, Vs...>::Call(
+        d, sign, vs..., BitCast(di, Xor(vs, sign))...);
+  }
+
+  template <size_t kKeysPerRow, class D, class Traits, class V>
+  static HWY_INLINE void Run8(D d, Traits st, V& v0, V& v1, V& v2, V& v3, V& v4,
+                              V& v5, V& v6, V& v7) {
+    WithSignFlip<8, kKeysPerRow, D, Traits, V>(d, st, v0, v1, v2, v3, v4, v5,
+                                               v6, v7);
+  }
+
+  template <size_t kKeysPerRow, class D, class Traits, class V>
+  static HWY_INLINE void Run16(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+                               V& v4, V& v5, V& v6, V& v7, V& v8, V& v9, V& va,
+                               V& vb, V& vc, V& vd, V& ve, V& vf) {
+    WithSignFlip<16, kKeysPerRow, D, Traits, V>(
+        d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc, vd, ve, vf);
+  }
+
+  template <class D, class Traits, class V>
+  static HWY_INLINE V RunMedianOf3(D d, Traits /* st */, V v0, V v1, V v2) {
+    const typename SignedNetworkTraits<Traits>::Type st_i;
+    const RebindToSigned<D> di;
+    const V sign = Set(d, uint64_t{1} << 63);
+    auto i0 = BitCast(di, Xor(v0, sign));
+    auto i1 = BitCast(di, Xor(v1, sign));
+    auto i2 = BitCast(di, Xor(v2, sign));
+    st_i.Sort2(di, i0, i2);
+    i1 = st_i.Last(di, i0, i1);
+    i1 = st_i.First(di, i1, i2);
+    return Xor(BitCast(d, i1), sign);
+  }
+};
+
 template <size_t kKeysPerRow, class Traits, typename T>
 HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
                             T* HWY_RESTRICT buf) {
@@ -530,11 +664,8 @@ HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
   v7 = MaskedLoadOr(kPadding, m7, d, keys + 0x7 * kLanesPerRow);
 #endif  // !HWY_MEM_OPS_MIGHT_FAULT
 
-  Sort8(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
-
-  // Merge8x2 is a no-op if kKeysPerRow < 2 etc.
-  Merge8x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
-  Merge8x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+  NetworkRunner<SignedNetworkTraits<Traits>::kMode>::template Run8<kKeysPerRow>(
+      d, st, v0, v1, v2, v3, v4, v5, v6, v7);
 
   StoreU(v0, d, keys + 0x0 * kLanesPerRow);
   StoreU(v1, d, keys + 0x1 * kLanesPerRow);
@@ -641,19 +772,9 @@ HWY_NOINLINE void Sort16Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
   vf = MaskedLoadOr(kPadding, mf, d, keys + 0xf * kLanesPerRow);
 #endif  // !HWY_MEM_OPS_MIGHT_FAULT
 
-  Sort16(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc, vd, ve, vf);
-
-  // Merge16x4 is a no-op if kKeysPerRow < 4 etc.
-  Merge16x2<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                         vc, vd, ve, vf);
-  Merge16x4<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                         vc, vd, ve, vf);
-  Merge16x8<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                         vc, vd, ve, vf);
-#if !HWY_COMPILER_MSVC && !HWY_IS_DEBUG_BUILD
-  Merge16x16<kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                          vc, vd, ve, vf);
-#endif
+  NetworkRunner<SignedNetworkTraits<Traits>::kMode>::template Run16<
+      kKeysPerRow>(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb, vc,
+                   vd, ve, vf);
 
   StoreU(v0, d, keys + 0x0 * kLanesPerRow);
   StoreU(v1, d, keys + 0x1 * kLanesPerRow);
@@ -715,8 +836,8 @@ HWY_NOINLINE void Sort16Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
 //
 // See M. Blacher's thesis: https://github.com/mark-blacher/masterthesis
 template <class D, class TraitsKV, typename T>
-HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
-                           size_t num_lanes, T* buf) {
+HWY_INLINE void BaseCaseDispatch(D d, TraitsKV, T* HWY_RESTRICT keys,
+                                 size_t num_lanes, T* buf) {
   using Traits = typename TraitsKV::SharedTraitsForSortingNetwork;
   Traits st;
   constexpr size_t kLPK = st.LanesPerKey();
@@ -772,6 +893,12 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
     };
     funcs[ceil_log2](st, keys, num_lanes, buf);
   }
+}
+
+template <class D, class TraitsKV, typename T>
+HWY_NOINLINE void BaseCase(D d, TraitsKV st, T* HWY_RESTRICT keys,
+                           size_t num_lanes, T* buf) {
+  BaseCaseDispatch(d, st, keys, num_lanes, buf);
 }
 
 // ------------------------------ Partition
@@ -1375,10 +1502,8 @@ HWY_INLINE V MedianOf3(Traits st, V v0, V v1, V v2) {
     const V last = st.Last(d, st.Last(d, v0, v1), v2);
     return Xor(Xor(sum, first), last);
   }
-  st.Sort2(d, v0, v2);
-  v1 = st.Last(d, v0, v1);
-  v1 = st.First(d, v1, v2);
-  return v1;
+  return NetworkRunner<SignedNetworkTraits<Traits>::kMode>::RunMedianOf3(
+      d, st, v0, v1, v2);
 }
 
 // Returns slightly biased random index of a chunk in [0, num_chunks).
@@ -1489,7 +1614,7 @@ HWY_INLINE void SortSamples(D d, Traits st, T* HWY_RESTRICT buf) {
   // Network must be large enough to sort two chunks.
   HWY_DASSERT(Constants::BaseCaseNumLanes(N) >= kSampleLanes);
 
-  BaseCase(d, st, buf, kSampleLanes, buf + kSampleLanes);
+  BaseCaseDispatch(d, st, buf, kSampleLanes, buf + kSampleLanes);
 
   if constexpr (VQSORT_PRINT >= 2) {
     fprintf(stderr, "Samples:\n");
@@ -2070,26 +2195,37 @@ HWY_NOINLINE void ScalarSortOrSelect(D d, Traits st, T* HWY_RESTRICT keys,
   BaseCase(d, st, keys, num, buf);
 }
 
+#if HWY_MIN_BYTES <= 16
+template <class D, class Traits, typename T>
+HWY_NOINLINE bool TryPresortedSlow(D d, Traits st, T* HWY_RESTRICT keys,
+                                   size_t num, T* HWY_RESTRICT buf,
+                                   size_t remaining_levels, size_t k) {
+  if (HWY_UNLIKELY(SampleIsPresorted(st, buf))) {
+    if (IsAlreadySorted(d, st, keys, num)) {
+      return true;
+    }
+    if (k != ~size_t{0} && IsAlreadyPartitioned(st, keys, num, k)) {
+      return true;
+    }
+    ScalarSortOrSelect(d, st, keys, num, buf, remaining_levels, k);
+    return true;
+  }
+  return false;
+}
+#endif  // HWY_MIN_BYTES <= 16
+
 // Returns true if presortedness was detected and the input was handled
 // (either already sorted/partitioned, or finished via scalar fallback).
 template <class D, class Traits, typename T>
-HWY_NOINLINE bool TryPresorted(D d, Traits st, T* HWY_RESTRICT keys,
-                               size_t num, T* HWY_RESTRICT buf,
-                               size_t remaining_levels,
-                               size_t k = ~size_t{0}) {
+HWY_INLINE bool TryPresorted(D d, Traits st, T* HWY_RESTRICT keys, size_t num,
+                             T* HWY_RESTRICT buf, size_t remaining_levels,
+                             size_t k = ~size_t{0}) {
 #if HWY_MIN_BYTES <= 16
   constexpr bool kNarrowVector =
       (sizeof(T) >= 4) && (MaxLanes(d) / st.LanesPerKey() <= 4);
   HWY_IF_CONSTEXPR(kNarrowVector) {
-    if (HWY_UNLIKELY(remaining_levels >= 49 && SampleIsPresorted(st, buf))) {
-      if (IsAlreadySorted(d, st, keys, num)) {
-        return true;
-      }
-      if (k != ~size_t{0} && IsAlreadyPartitioned(st, keys, num, k)) {
-        return true;
-      }
-      ScalarSortOrSelect(d, st, keys, num, buf, remaining_levels, k);
-      return true;
+    if (HWY_UNLIKELY(remaining_levels >= 49)) {
+      return TryPresortedSlow(d, st, keys, num, buf, remaining_levels, k);
     }
   }
 #endif  // HWY_MIN_BYTES <= 16
