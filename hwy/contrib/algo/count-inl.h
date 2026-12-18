@@ -32,9 +32,34 @@ HWY_BEFORE_NAMESPACE();
 namespace hwy {
 namespace HWY_NAMESPACE {
 
-// Returns the number of elements in `in[0, count)` equal to `value`.
-template <class D, typename T = TFromD<D>>
-size_t Count(D d, T value, const T* HWY_RESTRICT in, size_t count) {
+namespace detail {
+
+// For inputs up to 32 bits, ReduceSum returns a signed 32-bit count even
+// when each lane is well below its limit. Reduce whole vectors in bounded
+// chunks and add the partial counts in size_t. Only the last chunk may have
+// a partial vector, so CountIf sees the same groups of lanes as before.
+template <class D, class Func>
+size_t CountInChunks(D d, size_t count, const Func& count_chunk) {
+  if constexpr (sizeof(TFromD<D>) > 4) {
+    return count_chunk(0, count);
+  } else {
+    constexpr size_t kMax = static_cast<size_t>(LimitsMax<int32_t>());
+    size_t offset = 0;
+    size_t total = 0;
+    do {
+      const size_t remaining = count - offset;
+      const size_t n = HWY_LIKELY(remaining <= kMax)
+                           ? remaining
+                           : RoundDownTo(kMax, 4 * Lanes(d));
+      total += count_chunk(offset, n);
+      offset += n;
+    } while (HWY_UNLIKELY(offset < count));
+    return total;
+  }
+}
+
+template <class D, typename T>
+size_t CountChunk(D d, T value, const T* HWY_RESTRICT in, size_t count) {
   const size_t N = Lanes(d);
   using V = Vec<D>;
   const V broadcasted = Set(d, value);
@@ -223,10 +248,9 @@ size_t Count(D d, T value, const T* HWY_RESTRICT in, size_t count) {
   return total;
 }
 
-// Returns the number of elements in `in[0, count)` for which `func(d, vec)`
-// returns true.
-template <class D, class Func, typename T = TFromD<D>>
-size_t CountIf(D d, const T* HWY_RESTRICT in, size_t count, const Func& func) {
+template <class D, class Func, typename T>
+size_t CountIfChunk(D d, const T* HWY_RESTRICT in, size_t count,
+                    const Func& func) {
   const size_t N = Lanes(d);
   using V = Vec<D>;
   const RebindToSigned<D> di;
@@ -400,6 +424,25 @@ size_t CountIf(D d, const T* HWY_RESTRICT in, size_t count, const Func& func) {
   }
 
   return total;
+}
+
+}  // namespace detail
+
+// Returns the number of elements in `in[0, count)` equal to `value`.
+template <class D, typename T = TFromD<D>>
+size_t Count(D d, T value, const T* HWY_RESTRICT in, size_t count) {
+  return detail::CountInChunks(d, count, [&](size_t i, size_t n) HWY_ATTR {
+    return detail::CountChunk(d, value, in + i, n);
+  });
+}
+
+// Returns the number of elements in `in[0, count)` for which `func(d, vec)`
+// returns true.
+template <class D, class Func, typename T = TFromD<D>>
+size_t CountIf(D d, const T* HWY_RESTRICT in, size_t count, const Func& func) {
+  return detail::CountInChunks(d, count, [&](size_t i, size_t n) HWY_ATTR {
+    return detail::CountIfChunk(d, in + i, n, func);
+  });
 }
 
 // NOLINTNEXTLINE(google-readability-namespace-comments)
