@@ -154,16 +154,33 @@ size_t NumBits(size_t num_groups, const GROUP_AFFINITY* affinity) {
   return total_bits;
 }
 
+// Returns the index of the first LP in the given processor group. Groups can
+// have fewer than 64 LPs, hence this is not necessarily `group * 64`.
+size_t FirstLpInGroup(size_t group) {
+  size_t first_lp = 0;
+  if (HWY_LIKELY(group == 0)) return first_lp;
+  (void)ForEachSLPI(RelationGroup, [group, &first_lp](const SLPI& info) {
+    const GROUP_RELATIONSHIP& gr = info.Group;
+    for (size_t i = 0; i < HWY_MIN(group, gr.ActiveGroupCount); ++i) {
+      first_lp += gr.GroupInfo[i].ActiveProcessorCount;
+    }
+  });
+  return first_lp;
+}
+
 // Calls `func(lp, lps)` for each index `lp` in the set, after ensuring that
 // `lp < lps.size()`. `line` is for debugging via Warn().
 template <class Func>
 void ForeachBit(size_t num_groups, const GROUP_AFFINITY* affinity,
                 std::vector<Topology::LP>& lps, int line, const Func& func) {
-  for (size_t group = 0; group < num_groups; ++group) {
+  for (size_t i = 0; i < num_groups; ++i) {
+    // `i` is not the group number because `affinity` only has entries for the
+    // groups in the set. For example, each core has one entry, for its group.
+    const size_t first_lp = FirstLpInGroup(affinity[i].Group);
     size_t bits = 0;
-    hwy::CopyBytes<sizeof(bits)>(&affinity[group].Mask, &bits);
+    hwy::CopyBytes<sizeof(bits)>(&affinity[i].Mask, &bits);
     while (bits != 0) {
-      size_t lp = group * 64 + Num0BitsBelowLS1Bit_Nonzero64(bits);
+      size_t lp = first_lp + Num0BitsBelowLS1Bit_Nonzero64(bits);
       bits &= bits - 1;  // clear LSB
       if (HWY_UNLIKELY(lp >= lps.size())) {
         Warn(__FILE__, line, "Clamping lp %zu to lps.size() %zu, groups %zu\n",
