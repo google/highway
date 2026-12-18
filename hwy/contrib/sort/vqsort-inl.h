@@ -776,6 +776,12 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
 
 // ------------------------------ Partition
 
+template <typename T, class Traits>
+HWY_INLINE constexpr bool UseCompressKeys() {
+  return hwy::HWY_NAMESPACE::CompressIsPartition<T>::value ||
+         (HWY_MAX_BYTES == 16 && Traits::Is128());
+}
+
 // Partitions O(1) of the *rightmost* keys, at least `N`, until a multiple of
 // kUnroll*N remains, or all keys if there are too few for that.
 //
@@ -818,16 +824,21 @@ HWY_INLINE size_t PartitionRightmost(D d, Traits st, T* const keys,
   HWY_DASSERT(num_here >= N);
 
   // We cannot use `CompressBlendedStore` for the same reason, so we instead
-  // write the right-of-partition keys into a buffer in ascending order.
-  // `min` may be up to (kUnroll + 1) * N, hence `num_here` could be as much as
+  // write the right-of-partition keys into a buffer. `min` may be up to
+  // (kUnroll + 1) * N, hence `num_here` could be as much as
   // (3 * kUnroll + 1) * N, and they might all fall on one side of the pivot.
   const size_t max_buf = (3 * kUnroll + 1) * N;
   HWY_DASSERT(num_here <= max_buf);
+  HWY_DASSERT(2 * max_buf <= Constants::PartitionBufNum(N));
 
   const T* pReadR = keys + num;  // pre-decremented by N
 
   bufL = 0;
-  size_t bufR = max_buf;  // starting position, not the actual count.
+  // When using CompressKeys, grow bufR downward from 2*max_buf (since
+  // PartitionBufNum(N) == 2*max_buf, bufL + N <= max_buf <= bufR - N).
+  // Otherwise grow bufR upward from max_buf using CompressStore.
+  constexpr bool kUseCompressKeys = UseCompressKeys<T, Traits>();
+  size_t bufR = kUseCompressKeys ? 2 * max_buf : max_buf;
 
   size_t i = 0;
   // For whole vectors, we can LoadU.
@@ -837,10 +848,20 @@ HWY_INLINE size_t PartitionRightmost(D d, Traits st, T* const keys,
     const Vec<D> v = LoadU(d, pReadR);
 
     const Mask<D> comp = st.Compare(d, pivot, v);
-    const size_t numL = CompressStore(v, Not(comp), d, buf + bufL);
-    bufL += numL;
-    (void)CompressStore(v, comp, d, buf + bufR);
-    bufR += (N - numL);
+    if constexpr (kUseCompressKeys) {
+      HWY_DASSERT(bufL + N <= bufR);
+      const Vec<D> lr = st.CompressKeys(v, comp);
+      const size_t numR = CountTrue(d, comp);
+      StoreU(lr, d, buf + bufL);
+      StoreU(lr, d, buf + bufR - N);
+      bufL += N - numR;
+      bufR -= numR;
+    } else {
+      const size_t numL = CompressStore(v, Not(comp), d, buf + bufL);
+      bufL += numL;
+      (void)CompressStore(v, comp, d, buf + bufR);
+      bufR += (N - numL);
+    }
   }
 
   // Last iteration: avoid reading past the end.
@@ -851,23 +872,38 @@ HWY_INLINE size_t PartitionRightmost(D d, Traits st, T* const keys,
     HWY_DASSERT(pReadR >= keys);
     const Vec<D> v = LoadN(d, pReadR, remaining);
 
-    const Mask<D> comp = st.Compare(d, pivot, v);
-    const size_t numL = CompressStore(v, AndNot(comp, mask), d, buf + bufL);
-    bufL += numL;
-    (void)CompressStore(v, comp, d, buf + bufR);
-    bufR += (remaining - numL);
+    if constexpr (kUseCompressKeys) {
+      HWY_DASSERT(bufL + N <= bufR);
+      const Mask<D> comp = And(st.Compare(d, pivot, v), mask);
+      const Vec<D> lr = st.CompressKeys(v, comp);
+      const size_t numR = CountTrue(d, comp);
+      StoreU(lr, d, buf + bufL);
+      StoreU(lr, d, buf + bufR - N);
+      bufL += remaining - numR;
+      bufR -= numR;
+    } else {
+      const Mask<D> comp = st.Compare(d, pivot, v);
+      const size_t numL = CompressStore(v, AndNot(comp, mask), d, buf + bufL);
+      bufL += numL;
+      (void)CompressStore(v, comp, d, buf + bufR);
+      bufR += (remaining - numL);
+    }
   }
 
-  const size_t numWrittenR = bufR - max_buf;
+  const size_t numWrittenR =
+      kUseCompressKeys ? (2 * max_buf - bufR) : (bufR - max_buf);
+  const size_t bufR_start = kUseCompressKeys ? bufR : max_buf;
 // Prior to 2022-10, Clang MSAN did not understand AVX-512 CompressStore.
 #if HWY_COMPILER_CLANG && HWY_COMPILER_CLANG < 1600
-  detail::MaybeUnpoison(buf, bufL);
-  detail::MaybeUnpoison(buf + max_buf, numWrittenR);
+  if constexpr (!kUseCompressKeys) {
+    detail::MaybeUnpoison(buf, bufL);
+    detail::MaybeUnpoison(buf + max_buf, numWrittenR);
+  }
 #endif
 
-  // Overwrite already-read end of keys with bufR.
+  // Overwrite already-read end of keys with right-side keys from buf.
   writeR = num - numWrittenR;
-  hwy::CopyBytes(buf + max_buf, keys + writeR, numWrittenR * sizeof(T));
+  hwy::CopyBytes(buf + bufR_start, keys + writeR, numWrittenR * sizeof(T));
   // Ensure we finished reading/writing all we wanted
   HWY_DASSERT(pReadR == keys + num_main);
   HWY_DASSERT(bufL + numWrittenR == num_here);
@@ -888,8 +924,7 @@ HWY_INLINE void StoreLeftRight(D d, Traits st, const Vec<D> v,
   HWY_DASSERT(remaining >= 2 * N);
 
   remaining -= N;
-  if (hwy::HWY_NAMESPACE::CompressIsPartition<T>::value ||
-      (HWY_MAX_BYTES == 16 && st.Is128())) {
+  if constexpr (UseCompressKeys<T, Traits>()) {
     // Non-native Compress (e.g. AVX2): we are able to partition a vector using
     // a single Compress+two StoreU instead of two Compress[Blended]Store. The
     // latter are more expensive. Because we store entire vectors, the contents
@@ -934,11 +969,28 @@ HWY_INLINE void StoreRightAndBuf(D d, Traits st, const Vec<D> v,
                                  size_t& bufL) {
   const size_t N = Lanes(d);
   const Mask<D> comp = st.Compare(d, pivot, v);
-  const size_t numL = CompressStore(v, Not(comp), d, buf + bufL);
-  const size_t numR = N - numL;
-  bufL += numL;
-  writeR -= numR;
-  StoreN(Compress(v, comp), d, keys + writeR, numR);
+  if constexpr (UseCompressKeys<T, Traits>()) {
+    // CompressIsPartition<T> (pre-AVX3 x86, NEON, EMU128, and 64-bit lanes on
+    // AVX-512 / SVE_256 / SVE2_128) or 128-bit keys on 128-bit vectors:
+    // partition with a single CompressKeys + two StoreU. Safe because
+    // bufL + N <= PartitionBufNum(N) and writeR - writeL >= N (the left lanes
+    // stored at writeR - N are overwritten by the final CopyBytes from buf to
+    // writeL).
+    HWY_DASSERT(bufL + N <= Constants::PartitionBufNum(N));
+    HWY_DASSERT(writeR >= N);
+    const Vec<D> lr = st.CompressKeys(v, comp);
+    const size_t numR = CountTrue(d, comp);
+    StoreU(lr, d, buf + bufL);
+    StoreU(lr, d, keys + writeR - N);
+    bufL += N - numR;
+    writeR -= numR;
+  } else {
+    const size_t numL = CompressStore(v, Not(comp), d, buf + bufL);
+    const size_t numR = N - numL;
+    bufL += numL;
+    writeR -= numR;
+    StoreN(Compress(v, comp), d, keys + writeR, numR);
+  }
 }
 
 // Moves "<= pivot" keys to the front, and others to the back. pivot is
@@ -1020,8 +1072,6 @@ HWY_INLINE size_t Partition(D d, Traits st, T* const keys, const size_t num,
 
     // readL/readR changed above, so check again before the loop.
     while (readL != readR) {
-      V v0, v1, v2, v3;
-
       // Data-dependent but branching is faster than forcing branch-free.
       const size_t capacityL =
           static_cast<size_t>((readL - keys) - static_cast<ptrdiff_t>(writeL));
@@ -1046,21 +1096,20 @@ HWY_INLINE size_t Partition(D d, Traits st, T* const keys, const size_t num,
       //    capacityL > 2 * block_size - capacityL <=>
       //    2 * capacityL > 2 * block_size <=>
       //    capacityL > block_size
+      const T* load_ptr;
       if (capacityL > kUnroll * N) {  // equivalent to capacityL > capacityR.
         readR -= kUnroll * N;
-        v0 = LoadU(d, readR + 0 * N);
-        v1 = LoadU(d, readR + 1 * N);
-        v2 = LoadU(d, readR + 2 * N);
-        v3 = LoadU(d, readR + 3 * N);
+        load_ptr = readR;
         hwy::Prefetch(readR - 3 * kUnroll * N);
       } else {
-        v0 = LoadU(d, readL + 0 * N);
-        v1 = LoadU(d, readL + 1 * N);
-        v2 = LoadU(d, readL + 2 * N);
-        v3 = LoadU(d, readL + 3 * N);
+        load_ptr = readL;
         readL += kUnroll * N;
         hwy::Prefetch(readL + 3 * kUnroll * N);
       }
+      const V v0 = LoadU(d, load_ptr + 0 * N);
+      const V v1 = LoadU(d, load_ptr + 1 * N);
+      const V v2 = LoadU(d, load_ptr + 2 * N);
+      const V v3 = LoadU(d, load_ptr + 3 * N);
 
       StoreLeftRight4(d, st, v0, v1, v2, v3, pivot, keys, writeL, remaining);
     }
@@ -1077,7 +1126,9 @@ HWY_INLINE size_t Partition(D d, Traits st, T* const keys, const size_t num,
     writeR = writeL + remaining;
     // Switch to StoreRightAndBuf for the last two vectors because
     // StoreLeftRight may overwrite prior keys.
+    HWY_DASSERT(writeR >= writeL && writeR - writeL >= N);
     StoreRightAndBuf(d, st, vR2, pivot, keys, writeR, buf, bufL);
+    HWY_DASSERT(writeR >= writeL && writeR - writeL >= N);
     StoreRightAndBuf(d, st, vR3, pivot, keys, writeR, buf, bufL);
     HWY_DASSERT(writeR <= num);  // >= 0
     HWY_DASSERT(bufL <= Constants::PartitionBufNum(N));
