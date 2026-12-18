@@ -162,6 +162,15 @@ static_assert(SortConstants::MaxBufBytes<2>(64) <= 1664, "Unexpectedly high");
 #define VQSORT_ENABLED 1
 #endif
 
+// Enables dedicated 4-lane 32-bit base-case sorting networks (N <= 64) on
+// fixed-width 128-bit SIMD targets. Recomputed per target in foreach_target.
+#undef VQSORT_USE_32X4
+#if VQSORT_ENABLED && (HWY_MAX_BYTES == 16) && !HWY_HAVE_SCALABLE
+#define VQSORT_USE_32X4 1
+#else
+#define VQSORT_USE_32X4 0
+#endif
+
 namespace hwy {
 namespace HWY_NAMESPACE {
 
