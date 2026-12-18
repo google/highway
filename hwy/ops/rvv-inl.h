@@ -2486,6 +2486,8 @@ HWY_API VFromD<D> LoadNOr(VFromD<D> v, D d, const TFromD<D>* HWY_RESTRICT p,
 
 // ------------------------------ Store
 
+namespace detail {
+
 #define HWY_RVV_STORE(BASE, CHAR, SEW, SEWD, SEWH, LMUL, LMULD, LMULH, SHIFT, \
                       MLEN, NAME, OP)                                         \
   template <size_t N>                                                         \
@@ -2495,13 +2497,20 @@ HWY_API VFromD<D> LoadNOr(VFromD<D> v, D d, const TFromD<D>* HWY_RESTRICT p,
     return __riscv_v##OP##SEW##_v_##CHAR##SEW##LMUL(                          \
         detail::NativeLanePointer(p), v, Lanes(d));                           \
   }
-HWY_RVV_FOREACH(HWY_RVV_STORE, Store, se, _ALL_VIRT)
+HWY_RVV_FOREACH(HWY_RVV_STORE, StoreImpl, se, _ALL_VIRT)
 #undef HWY_RVV_STORE
 
 template <class D, HWY_RVV_IF_EMULATED_D(D)>
-HWY_API void Store(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p) {
+HWY_API void StoreImpl(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p) {
   const RebindToUnsigned<decltype(d)> du;
-  Store(BitCast(du, v), du, detail::U16LanePointer(p));
+  StoreImpl(BitCast(du, v), du, detail::U16LanePointer(p));
+}
+
+}  // namespace detail
+
+template <class D>
+HWY_API void Store(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p) {
+  detail::StoreImpl(v, d, p);
 }
 
 // ------------------------------ BlendedStore
@@ -2574,15 +2583,15 @@ HWY_API void StoreN(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p,
 }
 
 // ------------------------------ StoreU
-template <class V, class D>
-HWY_API void StoreU(const V v, D d, TFromD<D>* HWY_RESTRICT p) {
+template <class D>
+HWY_API void StoreU(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT p) {
   // RVV only requires element alignment, not vector alignment.
   Store(v, d, p);
 }
 
 // ------------------------------ Stream
-template <class V, class D, typename T>
-HWY_API void Stream(const V v, D d, T* HWY_RESTRICT aligned) {
+template <class D>
+HWY_API void Stream(VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT aligned) {
   Store(v, d, aligned);
 }
 

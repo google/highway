@@ -274,9 +274,10 @@ User-specified lane counts or tuples of vectors could cause spills on targets
 with fewer or smaller vectors. By contrast, Highway encourages vector-length
 agnostic code, which is more performance-portable.
 
-For mixed-precision code (e.g. `uint8_t` lanes promoted to `float`), tags for
-the smaller types must be obtained from those of the larger type (e.g. via
-`Rebind<uint8_t, ScalableTag<float>>`).
+For mixed-precision code (e.g. `uint8_t` lanes promoted to `float`, or
+`uint32_t` narrowed to `uint8_t`), tags for the smaller types must be obtained
+from those of the larger type (e.g. via `Rebind<uint8_t, D>`), even when using
+`FixedTag`/`Full128` (do not construct an independent `Full32<uint8_t>`).
 
 ## Using unspecified vector types
 
@@ -2132,9 +2133,12 @@ All functions except `Stream` are defined in cache_control.h.
     sizeof(TFromD<DFrom>)`, then any bytes past the first `Lanes(DFrom()) *
     sizeof(TFromD<DFrom>)` bytes of the result vector are zeroed out.
 
-*   `V`,`V8`: (`u32,u8`) \
+*   `V`: `u32`; `V8`: `Vec<Rebind<uint8_t, DFromV<V>>>` \
     <code>V8 **U8FromU32**(V)</code>: special-case `u32` to `u8` conversion when
-    all lanes of `V` are already clamped to `[0, 256)`.
+    all lanes of `V` are already clamped to `[0, 256)`. To store or otherwise
+    use the result with a tag, derive it via `Rebind<uint8_t, D>` from the `u32`
+    tag `D` rather than an independent `FixedTag`/`Full32<uint8_t>` (which has a
+    different LMUL on RVV).
 
 *   `D`: `{f}` \
     <code>Vec&lt;D&gt; **ConvertTo**(D, V)</code>: converts a signed/unsigned
