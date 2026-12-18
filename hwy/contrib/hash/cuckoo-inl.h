@@ -393,7 +393,7 @@ class CuckooTableT {
       asm volatile(
           ""
           : "+" HWY_X86_GCC_INLINE_ASM_VEC_CONSTRAINT(GetRaw(g0, 0))::"memory");
-#elif HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#elif HWY_COMPILER_CLANG_OR_GCC
       asm volatile("" : : "g"(GetRaw(g0, 0)) : "memory");
 #endif
     }

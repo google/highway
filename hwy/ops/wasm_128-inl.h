@@ -2047,7 +2047,7 @@ HWY_API T ExtractLane(const Vec128<T, 1> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 2> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2064,7 +2064,7 @@ HWY_API T ExtractLane(const Vec128<T, 2> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 4> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2085,7 +2085,7 @@ HWY_API T ExtractLane(const Vec128<T, 4> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 8> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2114,7 +2114,7 @@ HWY_API T ExtractLane(const Vec128<T, 8> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 16> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2221,7 +2221,7 @@ HWY_API Vec128<T, 1> InsertLane(const Vec128<T, 1> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 2> InsertLane(const Vec128<T, 2> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2240,7 +2240,7 @@ HWY_API Vec128<T, 2> InsertLane(const Vec128<T, 2> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 4> InsertLane(const Vec128<T, 4> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2263,7 +2263,7 @@ HWY_API Vec128<T, 4> InsertLane(const Vec128<T, 4> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 8> InsertLane(const Vec128<T, 8> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2294,7 +2294,7 @@ HWY_API Vec128<T, 8> InsertLane(const Vec128<T, 8> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 16> InsertLane(const Vec128<T, 16> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:

@@ -1207,7 +1207,7 @@ HWY_API VFromD<D> Undefined(D /*tag*/) {
 
 HWY_DIAGNOSTICS(pop)
 
-#if !HWY_COMPILER_GCC && !HWY_COMPILER_CLANGCL
+#if !HWY_COMPILER_CLANG_OR_GCC
 namespace detail {
 
 #pragma pack(push, 1)
@@ -1222,7 +1222,7 @@ struct alignas(8) Vec64ValsWrapper {
 #pragma pack(pop)
 
 }  // namespace detail
-#endif  // !HWY_COMPILER_GCC && !HWY_COMPILER_CLANGCL
+#endif  // !HWY_COMPILER_CLANG_OR_GCC
 
 template <class D, HWY_IF_UI8_D(D), HWY_IF_V_SIZE_LE_D(D, 8)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
@@ -1232,7 +1232,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> /*t10*/, TFromD<D> /*t11*/,
                                       TFromD<D> /*t12*/, TFromD<D> /*t13*/,
                                       TFromD<D> /*t14*/, TFromD<D> /*t15*/) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int8_t GccI8RawVectType __attribute__((__vector_size__(8)));
   (void)d;
   const GccI8RawVectType raw = {
@@ -1253,7 +1253,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> t2, TFromD<D> t3,
                                       TFromD<D> /*t4*/, TFromD<D> /*t5*/,
                                       TFromD<D> /*t6*/, TFromD<D> /*t7*/) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int16_t GccI16RawVectType __attribute__((__vector_size__(8)));
   (void)d;
   const GccI16RawVectType raw = {
@@ -1271,7 +1271,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
 template <class D, HWY_IF_UI32_D(D), HWY_IF_V_SIZE_LE_D(D, 8)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> /*t2*/, TFromD<D> /*t3*/) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int32_t GccI32RawVectType __attribute__((__vector_size__(8)));
   (void)d;
   const GccI32RawVectType raw = {static_cast<int32_t>(t0),
@@ -1288,7 +1288,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
 template <class D, HWY_IF_F32_D(D), HWY_IF_V_SIZE_LE_D(D, 8)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> /*t2*/, TFromD<D> /*t3*/) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef float GccF32RawVectType __attribute__((__vector_size__(8)));
   (void)d;
   const GccF32RawVectType raw = {t0, t1};
@@ -1314,7 +1314,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> t11, TFromD<D> t12,
                                       TFromD<D> t13, TFromD<D> t14,
                                       TFromD<D> t15) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int8_t GccI8RawVectType __attribute__((__vector_size__(16)));
   (void)d;
   const GccI8RawVectType raw = {
@@ -1342,7 +1342,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> t2, TFromD<D> t3, TFromD<D> t4,
                                       TFromD<D> t5, TFromD<D> t6,
                                       TFromD<D> t7) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int16_t GccI16RawVectType __attribute__((__vector_size__(16)));
   (void)d;
   const GccI16RawVectType raw = {
@@ -1361,7 +1361,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
 template <class D, HWY_IF_UI32_D(D), HWY_IF_V_SIZE_D(D, 16)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> t2, TFromD<D> t3) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int32_t GccI32RawVectType __attribute__((__vector_size__(16)));
   (void)d;
   const GccI32RawVectType raw = {
@@ -1378,7 +1378,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
 template <class D, HWY_IF_F32_D(D), HWY_IF_V_SIZE_D(D, 16)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                                       TFromD<D> t2, TFromD<D> t3) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef float GccF32RawVectType __attribute__((__vector_size__(16)));
   (void)d;
   const GccF32RawVectType raw = {t0, t1, t2, t3};
@@ -1392,7 +1392,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
 
 template <class D, HWY_IF_UI64_D(D), HWY_IF_V_SIZE_D(D, 16)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef int64_t GccI64RawVectType __attribute__((__vector_size__(16)));
   (void)d;
   const GccI64RawVectType raw = {static_cast<int64_t>(t0),
@@ -1407,7 +1407,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1) {
 #if HWY_HAVE_FLOAT64
 template <class D, HWY_IF_F64_D(D), HWY_IF_V_SIZE_D(D, 16)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1) {
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL
+#if HWY_COMPILER_CLANG_OR_GCC
   typedef double GccF64RawVectType __attribute__((__vector_size__(16)));
   (void)d;
   const GccF64RawVectType raw = {t0, t1};
@@ -1434,7 +1434,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                      BitCastScalar<int16_t>(t6), BitCastScalar<int16_t>(t7)));
 }
 
-#if (HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL) && HWY_ARM_HAVE_FP16 && \
+#if HWY_COMPILER_CLANG_OR_GCC && HWY_ARM_HAVE_FP16 && \
     HWY_HAVE_SCALAR_F16_TYPE
 template <class D, HWY_IF_F16_D(D), HWY_IF_V_SIZE_LE_D(D, 8)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
@@ -1476,7 +1476,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1,
                      BitCastScalar<int16_t>(t4), BitCastScalar<int16_t>(t5),
                      BitCastScalar<int16_t>(t6), BitCastScalar<int16_t>(t7)));
 }
-#endif  // (HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL) && HWY_ARM_HAVE_FP16
+#endif  // HWY_COMPILER_CLANG_OR_GCC && HWY_ARM_HAVE_FP16
 
 namespace detail {
 
@@ -1670,7 +1670,7 @@ HWY_API T ExtractLane(const Vec128<T, 1> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 2> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1687,7 +1687,7 @@ HWY_API T ExtractLane(const Vec128<T, 2> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 4> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1708,7 +1708,7 @@ HWY_API T ExtractLane(const Vec128<T, 4> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 8> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1737,7 +1737,7 @@ HWY_API T ExtractLane(const Vec128<T, 8> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 16> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1819,7 +1819,7 @@ HWY_API Vec128<T, 1> InsertLane(const Vec128<T, 1> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 2> InsertLane(const Vec128<T, 2> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1838,7 +1838,7 @@ HWY_API Vec128<T, 2> InsertLane(const Vec128<T, 2> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 4> InsertLane(const Vec128<T, 4> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1861,7 +1861,7 @@ HWY_API Vec128<T, 4> InsertLane(const Vec128<T, 4> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 8> InsertLane(const Vec128<T, 8> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -1892,7 +1892,7 @@ HWY_API Vec128<T, 8> InsertLane(const Vec128<T, 8> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 16> InsertLane(const Vec128<T, 16> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -4216,7 +4216,7 @@ HWY_API void BlendedStore(VFromD<D> v, MFromD<D> m, D d,
 template <class D>
 HWY_API void Stream(const VFromD<D> v, D d, TFromD<D>* HWY_RESTRICT aligned) {
 #if HWY_ARCH_ARM_A64
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   __builtin_prefetch(aligned, 1, 0);
 #elif HWY_COMPILER_MSVC
   __prefetch2(aligned, 0x11);
@@ -6750,7 +6750,7 @@ HWY_API VFromD<DW> ZipUpper(DW dw, V a, V b) {
 // ------------------------------ Per4LaneBlockShuffle
 namespace detail {
 
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#if HWY_COMPILER_CLANG_OR_GCC
 
 #ifdef HWY_NATIVE_PER4LANEBLKSHUF_DUP32
 #undef HWY_NATIVE_PER4LANEBLKSHUF_DUP32
@@ -6777,7 +6777,7 @@ HWY_INLINE VFromD<D> Per4LaneBlkShufDupSet4xU32(D d, const uint32_t x3,
   const GccU32RawVectType raw = {x0, x1, x2, x3};
   return ResizeBitCast(d, Vec128<uint32_t>(reinterpret_cast<uint32x4_t>(raw)));
 }
-#endif  // HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#endif  // HWY_COMPILER_CLANG_OR_GCC
 
 template <size_t kLaneSize, size_t kVectSize, class V,
           HWY_IF_LANES_GT_D(DFromV<V>, 4)>
@@ -6858,7 +6858,7 @@ HWY_API VFromD<D> SlideUpLanes(D /*d*/, VFromD<D> v, size_t /*amt*/) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 2)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -6876,7 +6876,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 4)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -6898,7 +6898,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 8)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -6928,7 +6928,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_LANES_D(D, 16)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -7003,7 +7003,7 @@ HWY_API VFromD<D> SlideDownLanes(D /*d*/, VFromD<D> v, size_t /*amt*/) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 2)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -7021,7 +7021,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 4)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -7043,7 +7043,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 8)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -7073,7 +7073,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_LANES_D(D, 16)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -7206,7 +7206,7 @@ HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_GT_D(D, 1)>
 HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     return IfThenElse(FirstN(d, amt), lo, SlideUpLanes(d, hi, amt));
   }
@@ -7319,7 +7319,7 @@ HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_GT_D(D, 1)>
 HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
                                    size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     return IfThenElse(FirstN(d, Lanes(d) - amt), SlideDownLanes(d, lo, amt),
                       hi);

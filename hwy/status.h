@@ -45,7 +45,7 @@
 // so avoid `__declspec(dllimport)` on Windows; on ELF/Mach-O, keep default
 // visibility even under `-fvisibility-inlines-hidden` so the dynamic linker
 // coalesces `detail::ModuleCodeNameTable`'s static table across DSOs.
-#if !defined(_WIN32) && (HWY_COMPILER_GCC || HWY_COMPILER_CLANG)
+#if !defined(_WIN32) && HWY_COMPILER_CLANG_OR_GCC
 #define HWY_STATUS_DLLEXPORT __attribute__((visibility("default")))
 #else
 #define HWY_STATUS_DLLEXPORT

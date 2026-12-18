@@ -81,7 +81,7 @@ namespace hwy {
 // barrier instruction, but this does not.
 #if !defined(HWY_NO_LIBCXX)
 #define HWY_FENCE std::atomic_signal_fence(std::memory_order_seq_cst)
-#elif HWY_COMPILER_GCC
+#elif HWY_COMPILER_CLANG_OR_GCC
 #define HWY_FENCE asm volatile("" : : : "memory")
 #else
 #define HWY_FENCE
@@ -2793,7 +2793,7 @@ static HWY_INLINE constexpr uint8_t ScalarByteSwap(hwy::SizeTag<1> /*size_tag*/,
   return val;
 }
 
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#if HWY_COMPILER_CLANG_OR_GCC
 static HWY_INLINE constexpr uint16_t ScalarByteSwap(
     hwy::SizeTag<2> /*size_tag*/, uint16_t val) noexcept {
   return __builtin_bswap16(val);
@@ -3036,7 +3036,7 @@ HWY_API size_t PopCount(T x) {
   uint32_t u32_x = static_cast<uint32_t>(
       static_cast<UnsignedFromSize<sizeof(RemoveCvRef<T>)>>(x));
 
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#if HWY_COMPILER_CLANG_OR_GCC
   return static_cast<size_t>(__builtin_popcountl(u32_x));
 #elif HWY_COMPILER_MSVC && HWY_ARCH_X86_32 && defined(__AVX__)
   return static_cast<size_t>(_mm_popcnt_u32(u32_x));
@@ -3056,7 +3056,7 @@ HWY_API size_t PopCount(T x) {
   uint64_t u64_x = static_cast<uint64_t>(
       static_cast<UnsignedFromSize<sizeof(RemoveCvRef<T>)>>(x));
 
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#if HWY_COMPILER_CLANG_OR_GCC
   return static_cast<size_t>(__builtin_popcountll(u64_x));
 #elif HWY_COMPILER_MSVC && HWY_ARCH_X86_64 && defined(__AVX__)
   return _mm_popcnt_u64(u64_x);
@@ -3445,8 +3445,7 @@ HWY_API HWY_BITCASTSCALAR_CONSTEXPR bool ScalarSignBit(T val) {
 }
 
 // Prevents the compiler from eliding the computations that led to "output".
-#if HWY_ARCH_PPC && (HWY_COMPILER_GCC || HWY_COMPILER_CLANG) && \
-    !defined(_SOFT_FLOAT)
+#if HWY_ARCH_PPC && HWY_COMPILER_CLANG_OR_GCC && !defined(_SOFT_FLOAT)
 // Workaround to avoid test failures on PPC if compiled with Clang
 template <class T, HWY_IF_F32(T)>
 HWY_API void PreventElision(T&& output) {

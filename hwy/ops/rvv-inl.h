@@ -524,7 +524,7 @@ HWY_RVV_FOREACH(HWY_SPECIALIZE, _, _, _ALL)
 
 // WARNING: we want to query VLMAX/sizeof(T), but this may actually change VL!
 
-#if HWY_COMPILER_GCC && !HWY_IS_DEBUG_BUILD
+#if HWY_COMPILER_CLANG_OR_GCC && !HWY_IS_DEBUG_BUILD
 // HWY_RVV_CAPPED_LANES_SPECIAL_CASES provides some additional optimizations
 // to CappedLanes in non-debug builds
 #define HWY_RVV_CAPPED_LANES_SPECIAL_CASES(BASE, SEW, LMUL)                    \
@@ -6024,7 +6024,7 @@ HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> /*t1*/) {
 template <class D, HWY_IF_T_SIZE_D(D, 8), HWY_IF_LANES_GT_D(D, 1)>
 HWY_API VFromD<D> Dup128VecFromValues(D d, TFromD<D> t0, TFromD<D> t1) {
   const auto even_lanes = Set(d, t0);
-#if HWY_COMPILER_GCC && !HWY_IS_DEBUG_BUILD
+#if HWY_COMPILER_CLANG_OR_GCC && !HWY_IS_DEBUG_BUILD
   if (__builtin_constant_p(BitCastScalar<uint64_t>(t0) ==
                            BitCastScalar<uint64_t>(t1)) &&
       (BitCastScalar<uint64_t>(t0) == BitCastScalar<uint64_t>(t1))) {

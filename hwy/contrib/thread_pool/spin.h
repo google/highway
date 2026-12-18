@@ -48,7 +48,7 @@
 // Inline assembly is preferred because it allows inlining of `UntilDifferent`
 // etc, but we also support intrinsics for MSVC.
 #ifndef HWY_ENABLE_SPIN_ASM  // allow override
-#if (HWY_COMPILER_CLANG || HWY_COMPILER_GCC) && HWY_ARCH_X86_64
+#if HWY_COMPILER_CLANG_OR_GCC && HWY_ARCH_X86_64
 #define HWY_ENABLE_SPIN_ASM 1
 #else
 #define HWY_ENABLE_SPIN_ASM 0

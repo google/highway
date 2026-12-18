@@ -513,8 +513,7 @@ DetectTargetsImpl(HWY_MAYBE_UNUSED const Platform& platform) {
 #elif HWY_ARCH_ARM && HWY_HAVE_RUNTIME_DISPATCH
 namespace arm {
 
-#if HWY_ARCH_ARM_A64 && !HWY_OS_APPLE &&        \
-    (HWY_COMPILER_GCC || HWY_COMPILER_CLANG) && \
+#if HWY_ARCH_ARM_A64 && !HWY_OS_APPLE && HWY_COMPILER_CLANG_OR_GCC && \
     ((HWY_TARGETS & HWY_ALL_SVE) != 0)
 HWY_PUSH_ATTRIBUTES("+sve")
 static int64_t HWY_MAYBE_UNUSED
@@ -616,8 +615,7 @@ DetectTargetsImpl(HWY_MAYBE_UNUSED const Platform& platform) {
     bits |= HWY_SVE2;
   }
 
-#if (HWY_COMPILER_GCC || HWY_COMPILER_CLANG) && \
-    ((HWY_TARGETS & HWY_ALL_SVE) != 0)
+#if HWY_COMPILER_CLANG_OR_GCC && ((HWY_TARGETS & HWY_ALL_SVE) != 0)
   if ((bits & HWY_ALL_SVE) != 0) {
     bits |= DetectAdditionalSveTargets(bits);
 
@@ -627,8 +625,7 @@ DetectTargetsImpl(HWY_MAYBE_UNUSED const Platform& platform) {
       bits &= ~HWY_SVE2_128;
     }
   }
-#endif  // (HWY_COMPILER_GCC || HWY_COMPILER_CLANG) &&
-        // ((HWY_TARGETS & HWY_ALL_SVE) != 0)
+#endif  // HWY_COMPILER_CLANG_OR_GCC && ((HWY_TARGETS & HWY_ALL_SVE) != 0)
 
 #endif  // HWY_OS_APPLE
 

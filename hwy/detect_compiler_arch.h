@@ -64,7 +64,8 @@
 #endif
 
 // HWY_COMPILER_GCC is a generic macro for all compilers implementing the GNU
-// compiler extensions (eg. Clang, Intel...)
+// compiler extensions (eg. Clang, Intel...), except clang-cl. Prefer
+// HWY_COMPILER_CLANG_OR_GCC or HWY_COMPILER_GCC_ACTUAL in new checks.
 #ifdef __GNUC__
 #define HWY_COMPILER_GCC (__GNUC__ * 100 + __GNUC_MINOR__)
 #else
@@ -143,6 +144,15 @@
 #define HWY_COMPILER_GCC_ACTUAL HWY_COMPILER_GCC
 #else
 #define HWY_COMPILER_GCC_ACTUAL 0
+#endif
+
+// Clang (including clang-cl) or GCC (or other compilers implementing GNU
+// compiler extensions, i.e. HWY_COMPILER_GCC != 0). Note that clang-cl does
+// not define __GNUC__, so HWY_COMPILER_GCC is 0 for it.
+#if HWY_COMPILER_CLANG || HWY_COMPILER_GCC
+#define HWY_COMPILER_CLANG_OR_GCC 1
+#else
+#define HWY_COMPILER_CLANG_OR_GCC 0
 #endif
 
 // More than one may be nonzero, but we want at least one.

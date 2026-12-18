@@ -283,7 +283,7 @@ struct TestIfNegativeThenNegOrUndefIfZero {
       D /*d*/, Vec<D> /*v1*/, Vec<D> /*v2*/) {}
 #if HWY_TARGET != HWY_SCALAR
   template <bool kUpper, class D>
-#if HWY_TARGET == HWY_RVV && HWY_COMPILER_GCC
+#if HWY_TARGET == HWY_RVV && HWY_COMPILER_GCC_ACTUAL
   // GCC 16 can run out of spill registers when it inlines the RVV interleave
   // operations alongside the test's other live vectors.
   static HWY_NOINLINE

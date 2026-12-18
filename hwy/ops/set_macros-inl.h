@@ -123,7 +123,7 @@
 // from. Requires GCC or Clang (including clang-cl) and a SIMD target with
 // such a constraint.
 #undef HWY_HAVE_OPAQUE
-#if (HWY_COMPILER_GCC || HWY_COMPILER_CLANG) &&                          \
+#if HWY_COMPILER_CLANG_OR_GCC &&                                           \
     (HWY_TARGET_IS_SVE || HWY_TARGET == HWY_RVV || HWY_TARGET_IS_NEON || \
      HWY_TARGET_IS_PPC ||                                                \
      (HWY_ARCH_X86 && HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SCALAR))

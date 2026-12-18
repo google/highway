@@ -474,7 +474,7 @@
 #endif
 
 // GCC or Clang.
-#if HWY_ARCH_PPC && HWY_COMPILER_GCC && defined(__ALTIVEC__) && \
+#if HWY_ARCH_PPC && HWY_COMPILER_CLANG_OR_GCC && defined(__ALTIVEC__) && \
     defined(__VSX__) && defined(__POWER8_VECTOR__) &&           \
     (defined(__CRYPTO__) || defined(HWY_DISABLE_PPC8_CRYPTO))
 #define HWY_BASELINE_PPC8 HWY_PPC8

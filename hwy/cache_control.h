@@ -105,7 +105,7 @@ HWY_INLINE HWY_ATTR_CACHE void Prefetch(const T* p) {
 // Use _mm_prefetch on x86/x64, except when clang-cl is compiled with -mno-mmx.
 #if HWY_ARCH_X86 && !(HWY_COMPILER_CLANGCL && !defined(__MMX__))
   _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0);
-#elif HWY_COMPILER_GCC || HWY_COMPILER_CLANGCL  // includes clang
+#elif HWY_COMPILER_CLANG_OR_GCC
   // Hint=0 (NTA) behavior differs, but skipping outer caches is probably not
   // desirable, so use the default 3 (keep in caches).
   __builtin_prefetch(p, /*write=*/0, /*hint=*/3);
@@ -134,9 +134,9 @@ HWY_INLINE HWY_ATTR_CACHE void Pause() {
   // This is documented in ACLE and the YIELD instruction is also available in
   // Armv7, but the intrinsic is broken for Armv7 clang, hence A64 only.
   __yield();
-#elif HWY_ARCH_ARM && HWY_COMPILER_GCC  // includes clang
+#elif HWY_ARCH_ARM && HWY_COMPILER_CLANG_OR_GCC
   __asm__ volatile("yield" ::: "memory");
-#elif HWY_ARCH_PPC && HWY_COMPILER_GCC  // includes clang
+#elif HWY_ARCH_PPC && HWY_COMPILER_CLANG_OR_GCC
   __asm__ volatile("or 27,27,27" ::: "memory");
 #endif
 #endif  // HWY_DISABLE_CACHE_CONTROL

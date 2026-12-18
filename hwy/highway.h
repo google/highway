@@ -419,7 +419,7 @@ struct FunctionCache {
       // contains the call (and argument moves).
 #if HWY_COMPILER_CLANG >= 1500 && HWY_HAS_CPP_ATTRIBUTE(clang::noinline)
       [[clang::noinline]]
-#elif HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#elif HWY_COMPILER_CLANG_OR_GCC
       hwy::PreventElision(fn);  // Older Clang/GCC: hide the callee instead.
 #endif
       return fn(static_cast<Args&&>(args)...);

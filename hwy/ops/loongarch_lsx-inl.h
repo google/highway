@@ -2897,7 +2897,7 @@ HWY_API T ExtractLane(const Vec128<T, 1> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 2> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2914,7 +2914,7 @@ HWY_API T ExtractLane(const Vec128<T, 2> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 4> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2935,7 +2935,7 @@ HWY_API T ExtractLane(const Vec128<T, 4> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 8> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -2964,7 +2964,7 @@ HWY_API T ExtractLane(const Vec128<T, 8> v, size_t i) {
 
 template <typename T>
 HWY_API T ExtractLane(const Vec128<T, 16> v, size_t i) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -3084,7 +3084,7 @@ HWY_API Vec128<T, 1> InsertLane(const Vec128<T, 1> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 2> InsertLane(const Vec128<T, 2> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -3099,7 +3099,7 @@ HWY_API Vec128<T, 2> InsertLane(const Vec128<T, 2> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 4> InsertLane(const Vec128<T, 4> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -3118,7 +3118,7 @@ HWY_API Vec128<T, 4> InsertLane(const Vec128<T, 4> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 8> InsertLane(const Vec128<T, 8> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -3145,7 +3145,7 @@ HWY_API Vec128<T, 8> InsertLane(const Vec128<T, 8> v, size_t i, T t) {
 
 template <typename T>
 HWY_API Vec128<T, 16> InsertLane(const Vec128<T, 16> v, size_t i, T t) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(i)) {
     switch (i) {
       case 0:
@@ -3734,7 +3734,7 @@ HWY_API VFromD<D> SlideUpLanes(D /*d*/, VFromD<D> v, size_t /*amt*/) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 2)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3752,7 +3752,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 4)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3774,7 +3774,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 8)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3804,7 +3804,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_LANES_D(D, 16)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3879,7 +3879,7 @@ HWY_API VFromD<D> SlideDownLanes(D /*d*/, VFromD<D> v, size_t /*amt*/) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 2)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3897,7 +3897,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 4)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3919,7 +3919,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_D(D, 8)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -3949,7 +3949,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_LANES_D(D, 16)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5107,7 +5107,7 @@ HWY_API Vec128<double, N> Floor(const Vec128<double, N> v) {
 
 // FIXME: disable gcc-14 tree-based loop optimizations to prevent
 // 'HighwayTestGroup/HighwayTest.TestAllIsNaN/LSX' failures
-#if HWY_COMPILER_GCC && !HWY_COMPILER_CLANG
+#if HWY_COMPILER_GCC_ACTUAL
 #pragma GCC push_options
 #pragma GCC optimize("-fno-tree-loop-optimize")
 #endif
@@ -5124,7 +5124,7 @@ HWY_API Mask128<double, N> IsNaN(const Vec128<double, N> v) {
       reinterpret_cast<__m128d>(__lsx_vfcmp_cune_d(v.raw, v.raw))};
 }
 
-#if HWY_COMPILER_GCC && !HWY_COMPILER_CLANG
+#if HWY_COMPILER_GCC_ACTUAL
 #pragma GCC pop_options
 #endif
 

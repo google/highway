@@ -581,8 +581,8 @@ TEST(ThreadPoolTest, TestFutexWaitWakeAndSwap) {
     }
 
     // Inlined syscall fast path preserves caller errno on LP64 x86_64/AArch64.
-#if !HWY_IS_SANITIZER && (defined(__GNUC__) || defined(__clang__)) && \
-    !defined(__ILP32__) && (defined(__x86_64__) || defined(__aarch64__))
+#if !HWY_IS_SANITIZER && HWY_COMPILER_CLANG_OR_GCC && !defined(__ILP32__) && \
+    (defined(__x86_64__) || defined(__aarch64__))
     errno = EPIPE;
     HWY_ASSERT(FutexWaitOnce(word, 7, scope, &neg_sec) ==
                FutexWaitStatus::kError);

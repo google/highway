@@ -210,7 +210,7 @@ HWY_INLINE __m512i BitCastToInteger(__m512bh v) {
   // available (as of GCC 13 and Clang 17) that can bit cast a __m512bh vector
   // to a __m512i vector
 
-#if HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#if HWY_COMPILER_CLANG_OR_GCC
   // On GCC or Clang, use reinterpret_cast to bit cast a __m512bh to a __m512i
   return reinterpret_cast<__m512i>(v);
 #else
@@ -218,7 +218,7 @@ HWY_INLINE __m512i BitCastToInteger(__m512bh v) {
   // not allow reinterpret_cast, static_cast, or a C-style cast to be used to
   // bit cast from one AVX vector type to a different AVX vector type
   return BitCastScalar<__m512i>(v);
-#endif  // HWY_COMPILER_GCC || HWY_COMPILER_CLANG
+#endif  // HWY_COMPILER_CLANG_OR_GCC
 }
 #endif  // HWY_AVX3_HAVE_F32_TO_BF16C
 
@@ -952,7 +952,7 @@ HWY_INLINE Mask512<T> FirstNImpl(size_t n) {
   uint32_t lo_mask;
   uint32_t hi_mask;
   uint32_t hi_mask_len;
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(n >= 32) && n >= 32) {
     if (__builtin_constant_p(n >= 64) && n >= 64) {
       hi_mask_len = 32u;
@@ -966,7 +966,7 @@ HWY_INLINE Mask512<T> FirstNImpl(size_t n) {
     const uint32_t lo_mask_len = static_cast<uint32_t>(n);
     lo_mask = _bzhi_u32(0xFFFFFFFFu, lo_mask_len);
 
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
     if (__builtin_constant_p(lo_mask_len <= 32) && lo_mask_len <= 32) {
       return Mask512<T>{static_cast<__mmask64>(lo_mask)};
     }
@@ -976,12 +976,12 @@ HWY_INLINE Mask512<T> FirstNImpl(size_t n) {
                   0xFFFFFFFFu, 0u, &hi_mask);
   }
   hi_mask = _bzhi_u32(hi_mask, hi_mask_len);
-#if HWY_COMPILER_GCC && !HWY_COMPILER_ICC
+#if HWY_COMPILER_CLANG_OR_GCC && !HWY_COMPILER_ICC
   if (__builtin_constant_p((static_cast<uint64_t>(hi_mask) << 32) | lo_mask))
 #endif
     return Mask512<T>{static_cast<__mmask64>(
         (static_cast<uint64_t>(hi_mask) << 32) | lo_mask)};
-#if HWY_COMPILER_GCC && !HWY_COMPILER_ICC
+#if HWY_COMPILER_CLANG_OR_GCC && !HWY_COMPILER_ICC
   else
     return Mask512<T>{_mm512_kunpackd(static_cast<__mmask64>(hi_mask),
                                       static_cast<__mmask64>(lo_mask))};
@@ -1592,7 +1592,7 @@ using Shift3264Count = unsigned int;
 
 HWY_API Vec512<uint16_t> ShiftLeftSame(const Vec512<uint16_t> v,
                                        const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<uint16_t>{
         _mm512_slli_epi16(v.raw, static_cast<Shift16Count>(bits))};
@@ -1602,7 +1602,7 @@ HWY_API Vec512<uint16_t> ShiftLeftSame(const Vec512<uint16_t> v,
 }
 HWY_API Vec512<uint32_t> ShiftLeftSame(const Vec512<uint32_t> v,
                                        const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<uint32_t>{
         _mm512_slli_epi32(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1612,7 +1612,7 @@ HWY_API Vec512<uint32_t> ShiftLeftSame(const Vec512<uint32_t> v,
 }
 HWY_API Vec512<uint64_t> ShiftLeftSame(const Vec512<uint64_t> v,
                                        const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<uint64_t>{
         _mm512_slli_epi64(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1622,7 +1622,7 @@ HWY_API Vec512<uint64_t> ShiftLeftSame(const Vec512<uint64_t> v,
 }
 
 HWY_API Vec512<int16_t> ShiftLeftSame(const Vec512<int16_t> v, const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<int16_t>{
         _mm512_slli_epi16(v.raw, static_cast<Shift16Count>(bits))};
@@ -1632,7 +1632,7 @@ HWY_API Vec512<int16_t> ShiftLeftSame(const Vec512<int16_t> v, const int bits) {
 }
 
 HWY_API Vec512<int32_t> ShiftLeftSame(const Vec512<int32_t> v, const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<int32_t>{
         _mm512_slli_epi32(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1642,7 +1642,7 @@ HWY_API Vec512<int32_t> ShiftLeftSame(const Vec512<int32_t> v, const int bits) {
 }
 
 HWY_API Vec512<int64_t> ShiftLeftSame(const Vec512<int64_t> v, const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<int64_t>{
         _mm512_slli_epi64(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1663,7 +1663,7 @@ HWY_API Vec512<T> ShiftLeftSame(const Vec512<T> v, const int bits) {
 
 HWY_API Vec512<uint16_t> ShiftRightSame(const Vec512<uint16_t> v,
                                         const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<uint16_t>{
         _mm512_srli_epi16(v.raw, static_cast<Shift16Count>(bits))};
@@ -1673,7 +1673,7 @@ HWY_API Vec512<uint16_t> ShiftRightSame(const Vec512<uint16_t> v,
 }
 HWY_API Vec512<uint32_t> ShiftRightSame(const Vec512<uint32_t> v,
                                         const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<uint32_t>{
         _mm512_srli_epi32(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1683,7 +1683,7 @@ HWY_API Vec512<uint32_t> ShiftRightSame(const Vec512<uint32_t> v,
 }
 HWY_API Vec512<uint64_t> ShiftRightSame(const Vec512<uint64_t> v,
                                         const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<uint64_t>{
         _mm512_srli_epi64(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1701,7 +1701,7 @@ HWY_API Vec512<uint8_t> ShiftRightSame(Vec512<uint8_t> v, const int bits) {
 
 HWY_API Vec512<int16_t> ShiftRightSame(const Vec512<int16_t> v,
                                        const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<int16_t>{
         _mm512_srai_epi16(v.raw, static_cast<Shift16Count>(bits))};
@@ -1712,7 +1712,7 @@ HWY_API Vec512<int16_t> ShiftRightSame(const Vec512<int16_t> v,
 
 HWY_API Vec512<int32_t> ShiftRightSame(const Vec512<int32_t> v,
                                        const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<int32_t>{
         _mm512_srai_epi32(v.raw, static_cast<Shift3264Count>(bits))};
@@ -1722,7 +1722,7 @@ HWY_API Vec512<int32_t> ShiftRightSame(const Vec512<int32_t> v,
 }
 HWY_API Vec512<int64_t> ShiftRightSame(const Vec512<int64_t> v,
                                        const int bits) {
-#if HWY_COMPILER_GCC
+#if HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(bits)) {
     return Vec512<int64_t>{
         _mm512_srai_epi64(v.raw, static_cast<Shift3264Count>(bits))};
@@ -5229,7 +5229,7 @@ HWY_API VFromD<D> SlideUpBlocks(D d, VFromD<D> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 4)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5273,7 +5273,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5301,7 +5301,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     if ((amt & 3) == 0) {
       const Repartition<uint32_t, decltype(d)> du32;
@@ -5350,7 +5350,7 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt) && (amt & 1) == 0) {
     const Repartition<uint32_t, decltype(d)> du32;
     return BitCast(d, SlideUpLanes(du32, BitCast(du32, v), amt >> 1));
@@ -5465,7 +5465,7 @@ HWY_API VFromD<D> SlideDownBlocks(D d, VFromD<D> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 4)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     const Half<decltype(d)> dh;
     switch (amt) {
@@ -5508,7 +5508,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     const Half<decltype(d)> dh;
     switch (amt) {
@@ -5537,7 +5537,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     if ((amt & 3) == 0) {
       const Repartition<uint32_t, decltype(d)> du32;
@@ -5587,7 +5587,7 @@ HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> SlideDownLanes(D d, VFromD<D> v, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt) && (amt & 1) == 0) {
     const Repartition<uint32_t, decltype(d)> du32;
     return BitCast(d, SlideDownLanes(du32, BitCast(du32, v), amt >> 1));
@@ -5681,7 +5681,7 @@ HWY_INLINE VFromD<D> SlideDownI64LanesOrConst(VFromD<D> hi, D d, VFromD<D> lo) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 4)>
 HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5730,7 +5730,7 @@ HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5763,7 +5763,7 @@ HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt) && (amt & 1) == 0) {
     const Repartition<uint32_t, decltype(d)> du32;
     return BitCast(d, SlideUpLanesOr(BitCast(du32, lo), du32, BitCast(du32, hi),
@@ -5776,7 +5776,7 @@ HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     if ((amt & 3) == 0) {
       const Repartition<uint32_t, decltype(d)> du32;
@@ -5805,7 +5805,7 @@ HWY_API VFromD<D> SlideUpLanesOr(VFromD<D> lo, D d, VFromD<D> hi, size_t amt) {
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 4)>
 HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
                                    size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5856,7 +5856,7 @@ HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
                                    size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     switch (amt) {
       case 0:
@@ -5891,7 +5891,7 @@ HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
                                    size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt) && (amt & 1) == 0) {
     const Repartition<uint32_t, decltype(d)> du32;
     return BitCast(d, SlideDownLanesOr(BitCast(du32, hi), du32,
@@ -5911,7 +5911,7 @@ HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 1)>
 HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
                                    size_t amt) {
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   if (__builtin_constant_p(amt)) {
     if ((amt & 3) == 0) {
       const Repartition<uint32_t, decltype(d)> du32;
@@ -5954,7 +5954,7 @@ HWY_API T ExtractLane(const Vec512<T> v, size_t i) {
   const DFromV<decltype(v)> d;
   HWY_DASSERT(i < Lanes(d));
 
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   constexpr size_t kLanesPerBlock = 16 / sizeof(T);
   if (__builtin_constant_p(i < kLanesPerBlock) && (i < kLanesPerBlock)) {
     return ExtractLane(ResizeBitCast(Full128<T>(), v), i);

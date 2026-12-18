@@ -186,8 +186,8 @@ namespace detail {
 // sanitizers) to avoid glibc syscall(3) call/variadic/TLS-errno overhead and
 // preserve caller errno; falls back to libc syscall() elsewhere and under
 // sanitizers.
-#if !HWY_IS_SANITIZER && (defined(__GNUC__) || defined(__clang__)) && \
-    !defined(__ILP32__) && defined(__x86_64__)
+#if !HWY_IS_SANITIZER && HWY_COMPILER_CLANG_OR_GCC && !defined(__ILP32__) && \
+    defined(__x86_64__)
 HWY_INLINE intptr_t FutexSyscall3(intptr_t a1, intptr_t a2, intptr_t a3) {
   intptr_t ret = SYS_futex;
   __asm__ volatile("syscall"
@@ -220,8 +220,8 @@ HWY_INLINE intptr_t FutexSyscall6(intptr_t a1, intptr_t a2, intptr_t a3,
                    : "rcx", "r11", "memory");
   return ret;
 }
-#elif !HWY_IS_SANITIZER && (defined(__GNUC__) || defined(__clang__)) && \
-    !defined(__ILP32__) && defined(__aarch64__)
+#elif !HWY_IS_SANITIZER && HWY_COMPILER_CLANG_OR_GCC && !defined(__ILP32__) && \
+    defined(__aarch64__)
 HWY_INLINE intptr_t FutexSyscall3(intptr_t a1, intptr_t a2, intptr_t a3) {
   register intptr_t x8 __asm__("x8") = SYS_futex;
   register intptr_t x0 __asm__("x0") = a1;

@@ -1926,7 +1926,7 @@ HWY_API Vec256<double> Floor(Vec256<double> v) {
 
 // FIXME: disable gcc-14 tree-based loop optimizations to prevent
 // 'HighwayTestGroup/HighwayTest.TestAllIsNaN/LASX' failures
-#if HWY_COMPILER_GCC && !HWY_COMPILER_CLANG
+#if HWY_COMPILER_GCC_ACTUAL
 #pragma GCC push_options
 #pragma GCC optimize("-fno-tree-loop-optimize")
 #endif
@@ -1945,7 +1945,7 @@ HWY_API Mask256<double> IsNaN(Vec256<double> v) {
                     MFromD<decltype(di)>{__lasx_xvfcmp_cune_d(v.raw, v.raw)});
 }
 
-#if HWY_COMPILER_GCC && !HWY_COMPILER_CLANG
+#if HWY_COMPILER_GCC_ACTUAL
 #pragma GCC pop_options
 #endif
 
@@ -2070,7 +2070,7 @@ HWY_API T ExtractLane(const Vec256<T> v, size_t i) {
   const DFromV<decltype(v)> d;
   HWY_DASSERT(i < Lanes(d));
 
-#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_GCC  // includes clang
+#if !HWY_IS_DEBUG_BUILD && HWY_COMPILER_CLANG_OR_GCC
   constexpr size_t kLanesPerBlock = 16 / sizeof(T);
   if (__builtin_constant_p(i < kLanesPerBlock) && (i < kLanesPerBlock)) {
     return ExtractLane(LowerHalf(Half<decltype(d)>(), v), i);
