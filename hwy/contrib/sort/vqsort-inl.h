@@ -341,14 +341,14 @@ HWY_INLINE void CopyHalfToPaddedBuf(D d, Traits st, T* HWY_RESTRICT keys,
 
 #endif  // HWY_MEM_OPS_MIGHT_FAULT
 
-#if HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
+#if VQSORT_USE_32X4
 
-// Inline, call-free half-array pad+copy into `buf` for fixed-width AArch64 NEON
-// base cases. Avoids libc `_memset_pattern16` / `_memcpy` calls and callee-saved
-// frame spills while never reading outside `keys[0..num_lanes-1]`.
+// Inline, call-free half-array pad+copy into `buf` for fixed-width 128-bit
+// base cases. Avoids libc memset/memcpy calls and callee-saved frame spills
+// while never reading outside `keys[0..num_lanes-1]`.
 template <size_t kRows, size_t kLanesPerRow, class D, class Traits,
           typename T = TFromD<D>>
-HWY_INLINE void PadAndCopyTailNeon(D d, Traits st, const T* HWY_RESTRICT keys,
+HWY_INLINE void PadAndCopyTail32x4(D d, Traits st, const T* HWY_RESTRICT keys,
                                    size_t num_lanes, T* HWY_RESTRICT buf) {
   constexpr size_t kHalfRows = kRows / 2;
   constexpr size_t kMinLanes = kHalfRows * kLanesPerRow;
@@ -369,17 +369,14 @@ HWY_INLINE void PadAndCopyTailNeon(D d, Traits st, const T* HWY_RESTRICT keys,
   StoreU(LoadU(d, keys + tail), d, buf + tail);
 }
 
-// Dedicated 4-lane AArch64 NEON BaseCase for 32-bit non-KV keys across
+// Dedicated 4-lane 128-bit BaseCase for 32-bit non-KV keys across
 // kRows in {2, 4, 8, 16} (capacities 8, 16, 32, 64). Kept separate from
-// Sort8Rows/Sort16Rows so non-AArch64/non-32-bit targets are unaffected, and
-// compiles as a call-free leaf function with zero vector spills.
+// Sort8Rows/Sort16Rows so wider-vector and non-32-bit paths are unaffected.
 template <size_t kRows, class Traits, typename T>
-HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
-                                size_t num_lanes, T* HWY_RESTRICT buf) {
+HWY_NOINLINE void Sort32x4Rows(Traits st, T* HWY_RESTRICT keys,
+                               size_t num_lanes, T* HWY_RESTRICT buf) {
   static_assert(kRows == 2 || kRows == 4 || kRows == 8 || kRows == 16,
                 "Only 2x4 (8), 4x4 (16), 8x4 (32), and 16x4 (64)");
-  static_assert(HWY_MEM_OPS_MIGHT_FAULT == 1,
-                "NEON targets always set HWY_MEM_OPS_MIGHT_FAULT");
   constexpr size_t kLanesPerRow = 4;
   HWY_DASSERT(kRows / 2 * kLanesPerRow < num_lanes &&
               num_lanes <= kRows * kLanesPerRow);
@@ -387,28 +384,28 @@ HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
   const CappedTag<T, kLanesPerRow> d;
   using V = Vec<decltype(d)>;
 
-  PadAndCopyTailNeon<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
+  PadAndCopyTail32x4<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
 
-  if constexpr (kRows == 2) {
+  HWY_IF_CONSTEXPR (kRows == 2) {
     V v0 = LoadU(d, keys);
     V v1 = LoadU(d, buf + kLanesPerRow);
-    neon4::Sort8Neon4(d, st, v0, v1);
+    net32x4::Sort8_32x4(d, st, v0, v1);
     StoreU(v0, d, keys);
     StoreU(v0, d, buf);
     StoreU(v1, d, buf + kLanesPerRow);
-  } else if constexpr (kRows == 4) {
+  } else HWY_IF_CONSTEXPR (kRows == 4) {
     V v0 = LoadU(d, keys + 0 * kLanesPerRow);
     V v1 = LoadU(d, keys + 1 * kLanesPerRow);
     V v2 = LoadU(d, buf + 2 * kLanesPerRow);
     V v3 = LoadU(d, buf + 3 * kLanesPerRow);
-    neon4::Sort16Neon4(d, st, v0, v1, v2, v3);
+    net32x4::Sort16_32x4(d, st, v0, v1, v2, v3);
     StoreU(v0, d, keys + 0 * kLanesPerRow);
     StoreU(v1, d, keys + 1 * kLanesPerRow);
     StoreU(v1, d, buf + 1 * kLanesPerRow);
     StoreU(v2, d, buf + 2 * kLanesPerRow);
     StoreU(v3, d, buf + 3 * kLanesPerRow);
     if (num_lanes > 12) StoreU(v2, d, keys + 8);
-  } else if constexpr (kRows == 8) {
+  } else HWY_IF_CONSTEXPR (kRows == 8) {
     V v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
     V v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
     V v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
@@ -417,7 +414,7 @@ HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
     V v5 = LoadU(d, buf + 0x5 * kLanesPerRow);
     V v6 = LoadU(d, buf + 0x6 * kLanesPerRow);
     V v7 = LoadU(d, buf + 0x7 * kLanesPerRow);
-    neon4::Sort32Neon4(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+    net32x4::Sort32_32x4(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
     StoreU(v0, d, keys + 0x0 * kLanesPerRow);
     StoreU(v1, d, keys + 0x1 * kLanesPerRow);
     StoreU(v2, d, keys + 0x2 * kLanesPerRow);
@@ -447,8 +444,8 @@ HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
     V vd = LoadU(d, buf + 0xd * kLanesPerRow);
     V ve = LoadU(d, buf + 0xe * kLanesPerRow);
     V vf = LoadU(d, buf + 0xf * kLanesPerRow);
-    neon4::Sort64Neon4(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
-                       vc, vd, ve, vf);
+    net32x4::Sort64_32x4(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
     StoreU(v0, d, keys + 0x0 * kLanesPerRow);
     StoreU(v1, d, keys + 0x1 * kLanesPerRow);
     StoreU(v2, d, keys + 0x2 * kLanesPerRow);
@@ -478,7 +475,7 @@ HWY_NOINLINE void SortNeon4Rows(Traits st, T* HWY_RESTRICT keys,
   StoreU(LoadU(d, buf + tail), d, keys + tail);
 }
 
-#endif  // HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
+#endif  // VQSORT_USE_32X4
 
 template <size_t kKeysPerRow, class Traits, typename T>
 HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
@@ -737,40 +734,44 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
   constexpr size_t kMaxKeysPerVector = MaxLanes(d) / kLPK;
 
   using FuncPtr = decltype(&Sort2To2<Traits, T>);
-#if HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
-  constexpr bool kUseNeon32x4 =
+#if VQSORT_USE_32X4
+  constexpr bool kUse32x4 =
       (sizeof(T) == 4) && (kLPK == 1) && !Traits::Is128() &&
       (kMaxKeysPerVector == 4);
-  if constexpr (kUseNeon32x4) {
-    const FuncPtr funcs_neon[7] = {
+#else
+  constexpr bool kUse32x4 = false;
+#endif
+  HWY_IF_CONSTEXPR (kUse32x4) {
+#if VQSORT_USE_32X4
+    const FuncPtr funcs_32x4[7] = {
         /* <= 1 */ nullptr,
         /* <= 2 */ &Sort2To2<Traits, T>,
         /* <= 4 */ &Sort3To4<Traits, T>,
-        /* <= 8 */ &SortNeon4Rows<2, Traits, T>,
-        /* <= 16 */ &SortNeon4Rows<4, Traits, T>,
-        /* <= 32 */ &SortNeon4Rows<8, Traits, T>,
-        /* <= 64 */ &SortNeon4Rows<16, Traits, T>,
+        /* <= 8 */ &Sort32x4Rows<2, Traits, T>,
+        /* <= 16 */ &Sort32x4Rows<4, Traits, T>,
+        /* <= 32 */ &Sort32x4Rows<8, Traits, T>,
+        /* <= 64 */ &Sort32x4Rows<16, Traits, T>,
     };
-    funcs_neon[ceil_log2](st, keys, num_lanes, buf);
-    return;
-  }
+    funcs_32x4[ceil_log2](st, keys, num_lanes, buf);
 #endif
-  const FuncPtr funcs[9] = {
-      /* <= 1 */ nullptr,  // We ensured num_keys > 1.
-      /* <= 2 */ &Sort2To2<Traits, T>,
-      /* <= 4 */ &Sort3To4<Traits, T>,
-      /* <= 8 */ &Sort8Rows<1, Traits, T>,  // 1 key per row
-      /* <= 16 */ kMaxKeysPerVector >= 2 ? &Sort8Rows<2, Traits, T> : &Sort16Rows<1, Traits, T>,
-      /* <= 32 */ kMaxKeysPerVector >= 4 ? &Sort8Rows<4, Traits, T> :
-                  kMaxKeysPerVector >= 2 ? &Sort16Rows<2, Traits, T> : nullptr,
-      /* <= 64 */ kMaxKeysPerVector >= 4 ? &Sort16Rows<4, Traits, T> : nullptr,
-      /* <= 128 */ kMaxKeysPerVector >= 8 ? &Sort16Rows<8, Traits, T> : nullptr,
+  } else {
+    const FuncPtr funcs[9] = {
+        /* <= 1 */ nullptr,  // We ensured num_keys > 1.
+        /* <= 2 */ &Sort2To2<Traits, T>,
+        /* <= 4 */ &Sort3To4<Traits, T>,
+        /* <= 8 */ &Sort8Rows<1, Traits, T>,  // 1 key per row
+        /* <= 16 */ kMaxKeysPerVector >= 2 ? &Sort8Rows<2, Traits, T> : &Sort16Rows<1, Traits, T>,
+        /* <= 32 */ kMaxKeysPerVector >= 4 ? &Sort8Rows<4, Traits, T> :
+                    kMaxKeysPerVector >= 2 ? &Sort16Rows<2, Traits, T> : nullptr,
+        /* <= 64 */ kMaxKeysPerVector >= 4 ? &Sort16Rows<4, Traits, T> : nullptr,
+        /* <= 128 */ kMaxKeysPerVector >= 8 ? &Sort16Rows<8, Traits, T> : nullptr,
 #if !HWY_COMPILER_MSVC && !HWY_IS_DEBUG_BUILD
-      /* <= 256 */ kMaxKeysPerVector >= 16 ? &Sort16Rows<16, Traits, T>
-                                           : nullptr,
+        /* <= 256 */ kMaxKeysPerVector >= 16 ? &Sort16Rows<16, Traits, T>
+                                             : nullptr,
 #endif
-  };
-  funcs[ceil_log2](st, keys, num_lanes, buf);
+    };
+    funcs[ceil_log2](st, keys, num_lanes, buf);
+  }
 }
 
 // ------------------------------ Partition

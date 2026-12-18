@@ -892,14 +892,14 @@ HWY_NOINLINE void SortingNetwork(Traits st, T* HWY_RESTRICT buf, size_t cols) {
   StoreU(vf, d, buf + 0xf * cols);
 }
 
-#if HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
+#if VQSORT_USE_32X4
 
-// Full-width 4-lane AArch64 NEON sorting networks for 32-bit non-KV keys
+// Full-width 4-lane 128-bit SIMD sorting networks for 32-bit non-KV keys
 // (int32_t, uint32_t, float; both ascending and descending via st.Sort2).
 // All four networks are zero-constant (no table loads) and formally proven via
 // exhaustive 0-1 verification (N=8, 16) and SAT UNSAT over 2^32 / 2^64 inputs
 // (N=32, 64).
-namespace neon4 {
+namespace net32x4 {
 
 template <class D, class Traits, class V = Vec<D>>
 HWY_INLINE void Cas(D d, Traits st, V& a, V& b) {
@@ -914,6 +914,16 @@ HWY_INLINE void Trn32(D d, V& a, V& b) {
   b = t1;
 }
 
+// Same as Trn32(d, a, b) followed by b = Reverse2(d, b), folding the
+// pair-reversal into the odd interleave operand order.
+template <class D, class V = Vec<D>>
+HWY_INLINE void Trn32Rev(D d, V& a, V& b) {
+  const V t0 = InterleaveEven(d, a, b);
+  const V t1 = InterleaveOdd(d, b, a);
+  a = t0;
+  b = t1;
+}
+
 template <class D, class V = Vec<D>>
 HWY_INLINE void Zip32(D d, V& a, V& b) {
   const V t0 = InterleaveLower(d, a, b);
@@ -924,11 +934,10 @@ HWY_INLINE void Zip32(D d, V& a, V& b) {
 
 template <class D, class V = Vec<D>>
 HWY_INLINE void Trn64(D d, V& a, V& b) {
-  const Repartition<uint64_t, D> d64;
-  const auto a64 = BitCast(d64, a);
-  const auto b64 = BitCast(d64, b);
-  a = BitCast(d, InterleaveLower(d64, a64, b64));
-  b = BitCast(d, InterleaveUpper(d64, a64, b64));
+  const V t0 = ConcatLowerLower(d, b, a);
+  const V t1 = ConcatUpperUpper(d, b, a);
+  a = t0;
+  b = t1;
 }
 
 template <size_t kLanes, class D, class V = Vec<D>>
@@ -936,17 +945,9 @@ HWY_INLINE void Ext(D d, V& a) {
   a = CombineShiftRightBytes<4 * kLanes>(d, a, a);
 }
 
-template <class D, class V = Vec<D>>
-HWY_INLINE void ShiftJoinHi(D d, V& a, V& b) {
-  const V na = CombineShiftRightBytes<12>(d, b, a);
-  const V nb = InsertLane(a, 3, ExtractLane(b, 3));
-  a = na;
-  b = nb;
-}
-
-// 8 elements in 2 x 128-bit vectors (22 NEON compute ops, 0 constants).
+// 8 elements in 2 x 128-bit vectors (22 compute ops, 0 constants).
 template <class D, class Traits, class V = Vec<D>>
-HWY_INLINE void Sort8Neon4(D d, Traits st, V& v0, V& v1) {
+HWY_INLINE void Sort8_32x4(D d, Traits st, V& v0, V& v1) {
   Cas(d, st, v0, v1);
   Ext<3>(d, v0);
   Cas(d, st, v1, v0);
@@ -956,14 +957,20 @@ HWY_INLINE void Sort8Neon4(D d, Traits st, V& v0, V& v1) {
   Cas(d, st, v0, v1);
   Ext<1>(d, v0);
   Cas(d, st, v1, v0);
-  ShiftJoinHi(d, v1, v0);
-  Cas(d, st, v0, v1);
-  Zip32(d, v0, v1);
+  // v1[3] is now the global min (or max if descending) and v0[3] the opposite
+  // extremum; only Cas(v1[1], v0[0]) and Cas(v1[2], v0[1]) remain.
+  Ext<1>(d, v1);
+  Cas(d, st, v1, v0);
+  const V mid = InterleaveLower(d, v1, v0);
+  const V lo = ConcatLowerUpper(d, mid, v1);
+  const V hi = ConcatUpperUpper(d, v0, mid);
+  v0 = lo;
+  v1 = hi;
 }
 
-// 16 elements in 4 x 128-bit vectors (54 NEON compute ops, 0 constants).
+// 16 elements in 4 x 128-bit vectors (54 compute ops, 0 constants).
 template <class D, class Traits, class V = Vec<D>>
-HWY_INLINE void Sort16Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3) {
+HWY_INLINE void Sort16_32x4(D d, Traits st, V& v0, V& v1, V& v2, V& v3) {
   Cas(d, st, v2, v1);
   Cas(d, st, v3, v0);
   Cas(d, st, v0, v1);
@@ -996,10 +1003,10 @@ HWY_INLINE void Sort16Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3) {
   Zip32(d, v0, v1);
 }
 
-// 32 elements in 8 x 128-bit vectors (146 NEON compute ops, 204 scalar
-// comparators, 0 constants; SAT-proven UNSAT over all 2^32 binary inputs).
+// 32 elements in 8 x 128-bit vectors (204 scalar comparators, 0 constants;
+// SAT-proven UNSAT over all 2^32 binary inputs).
 template <class D, class Traits, class V = Vec<D>>
-HWY_INLINE void Sort32Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+HWY_INLINE void Sort32_32x4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
                             V& v4, V& v5, V& v6, V& v7) {
   Cas(d, st, v0, v3); Cas(d, st, v5, v6); Cas(d, st, v7, v4); Cas(d, st, v2, v1);
   Cas(d, st, v3, v4); Cas(d, st, v1, v6); Cas(d, st, v0, v2); Cas(d, st, v3, v1);
@@ -1042,10 +1049,9 @@ HWY_INLINE void Sort32Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
 }
 
 // 64 elements in 16 x 128-bit vectors (Double Odd-Even layout: 540 scalar
-// comparators, 366 emitted NEON compute ops, 0 constants, 0 stack spills;
-// SAT-proven UNSAT over all 2^64 binary inputs).
+// comparators, 0 constants; SAT-proven UNSAT over all 2^64 binary inputs).
 template <class D, class Traits, class V = Vec<D>>
-HWY_INLINE void Sort64Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
+HWY_INLINE void Sort64_32x4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
                             V& v4, V& v5, V& v6, V& v7, V& v8, V& v9,
                             V& va, V& vb, V& vc, V& vd, V& ve, V& vf) {
   // Phase 1: Depth-9 61-comparator vertical Sort16 across 4 columns.
@@ -1067,10 +1073,8 @@ HWY_INLINE void Sort64Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
   Cas(d, st, vc, v1);
 
   // Phase 2: 25-CAS Odd-Even Merge16x2 with parity-aligned lane fusion.
-  Trn32(d, v0, v4); Trn32(d, v8, vc); Trn32(d, v1, v5); Trn32(d, v9, vd);
-  Trn32(d, v2, v6); Trn32(d, va, ve); Trn32(d, v3, v7); Trn32(d, vb, vf);
-  v4 = Reverse2(d, v4); vc = Reverse2(d, vc); v5 = Reverse2(d, v5); vd = Reverse2(d, vd);
-  v6 = Reverse2(d, v6); ve = Reverse2(d, ve); v7 = Reverse2(d, v7); vf = Reverse2(d, vf);
+  Trn32Rev(d, v0, v4); Trn32Rev(d, v8, vc); Trn32Rev(d, v1, v5); Trn32Rev(d, v9, vd);
+  Trn32Rev(d, v2, v6); Trn32Rev(d, va, ve); Trn32Rev(d, v3, v7); Trn32Rev(d, vb, vf);
   Cas(d, st, v0, v4); Cas(d, st, v8, vc); Cas(d, st, v1, v5); Cas(d, st, v9, vd);
   Cas(d, st, v2, v6); Cas(d, st, va, ve); Cas(d, st, v3, v7); Cas(d, st, vb, vf);
   Cas(d, st, v2, v4); Cas(d, st, va, vc); Cas(d, st, v3, v5); Cas(d, st, vb, vd);
@@ -1109,9 +1113,9 @@ HWY_INLINE void Sort64Neon4(D d, Traits st, V& v0, V& v1, V& v2, V& v3,
   Trn32(d, v8, v9); Trn32(d, va, vb); Trn32(d, vc, vd); Trn32(d, ve, vf);
 }
 
-}  // namespace neon4
+}  // namespace net32x4
 
-#endif  // HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON
+#endif  // VQSORT_USE_32X4
 
 #else
 template <class Base>
