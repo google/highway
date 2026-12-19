@@ -376,6 +376,26 @@ struct TestUniqueBoundary {
   }
 };
 
+// Alternating 0/1 has no equal neighbors; then plant one pair at every position.
+struct TestAllUniqueEveryPos {
+  template <class T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    const size_t N = Lanes(d);
+    for (size_t count : {size_t{2}, N + 1, 9 * N + 3}) {
+      AlignedPtr<T> storage = AllocateAligned<T>(count + 1);
+      HWY_ASSERT(storage);
+      T* in = storage.get() + 1;  // misaligned
+      for (size_t i = 0; i < count; ++i) in[i] = ConvertScalarTo<T>(i & 1);
+      HWY_ASSERT(AllUnique(d, in, count));
+      for (size_t k = 1; k < count; ++k) {
+        in[k] = in[k - 1];
+        HWY_ASSERT(!AllUnique(d, in, count));
+        in[k] = ConvertScalarTo<T>(k & 1);
+      }
+    }
+  }
+};
+
 struct TestEqualSpan {
   template <class D>
   void operator()(D d, size_t count, size_t misalign, RandomState& rng) {
@@ -623,6 +643,7 @@ void TestAllMismatch() {
 void TestAllUnique() {
   ForUI(ForPartialVectors<ForeachCountAndMisalign<TestUnique>>());
   ForUI(ForGEVectors<64, TestUniqueBoundary>());
+  ForUI(ForPartialVectors<TestAllUniqueEveryPos>());
 }
 
 }  // namespace
