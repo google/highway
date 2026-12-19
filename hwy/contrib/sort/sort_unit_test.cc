@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <algorithm>
 #include <unordered_map>
 #include <vector>
 
@@ -693,12 +694,15 @@ HWY_NOINLINE void TestAllSmallPivot() {
   TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<int32_t>>>();
   TestSmallPivotForTraits<TraitsLane<OrderAscending<int64_t>>>();
   TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<int64_t>>>();
+  TestSmallPivotForTraits<TraitsLane<OrderAscending<uint64_t>>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<uint64_t>>>();
   TestSmallPivotForTraits<TraitsLane<OrderAscending<float>>>();
   TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<float>>>();
   TestSmallPivotForTraits<TraitsLane<detail::OrderAscendingKV64>>();
   TestSmallPivotForTraits<TraitsLane<detail::OrderDescendingKV64>>();
 #if HWY_HAVE_FLOAT64
   TestSmallPivotForTraits<TraitsLane<OrderAscending<double>>>();
+  TestSmallPivotForTraits<TraitsLane<detail::OrderDescending<double>>>();
 #endif
 #if !HAVE_INTEL && !HWY_BROKEN_U128
   TestSmallPivotForTraits<Traits128<OrderAscending128>>();
@@ -727,6 +731,379 @@ HWY_NOINLINE void TestAllSmallPivot() {
   }
 }
 
+template <typename T>
+bool IsNegZeroScalar(T x) {
+  using U = MakeUnsigned<T>;
+  return BitCastScalar<U>(x) == BitCastScalar<U>(static_cast<T>(-0.0));
+}
+
+template <typename T>
+bool IsPosZeroScalar(T x) {
+  using U = MakeUnsigned<T>;
+  return BitCastScalar<U>(x) == BitCastScalar<U>(static_cast<T>(+0.0));
+}
+
+template <class Order>
+static HWY_NOINLINE void TestSignedZeroNetworkFor() {
+  using T = typename Order::LaneType;
+  const SortTag<T> d;
+  const SharedTraits<TraitsLane<Order>> st;
+  const size_t N = Lanes(d);
+
+  auto in = hwy::AllocateAligned<T>(N);
+  auto out_a = hwy::AllocateAligned<T>(N);
+  auto out_b = hwy::AllocateAligned<T>(N);
+  HWY_ASSERT(in && out_a && out_b);
+
+  const T vals[] = {T(+0.0), T(-0.0), T(+1.0), T(-1.0)};
+  for (T x : vals) {
+    for (T y : vals) {
+      auto a = Set(d, x);
+      auto b = Set(d, y);
+      st.template Sort2<detail::PairLayout::kIndependent>(d, a, b);
+      StoreU(a, d, out_a.get());
+      StoreU(b, d, out_b.get());
+      for (size_t i = 0; i < N; ++i) {
+        HWY_ASSERT(!st.Compare1(&out_b[i], &out_a[i]));
+        HWY_ASSERT((out_a[i] == x && out_b[i] == y) ||
+                   (out_a[i] == y && out_b[i] == x));
+        const size_t in_nz =
+            size_t{IsNegZeroScalar(x)} + size_t{IsNegZeroScalar(y)};
+        const size_t in_pz =
+            size_t{IsPosZeroScalar(x)} + size_t{IsPosZeroScalar(y)};
+        const size_t out_nz = size_t{IsNegZeroScalar(out_a[i])} +
+                              size_t{IsNegZeroScalar(out_b[i])};
+        const size_t out_pz = size_t{IsPosZeroScalar(out_a[i])} +
+                              size_t{IsPosZeroScalar(out_b[i])};
+        HWY_ASSERT_EQ(in_nz, out_nz);
+        HWY_ASSERT_EQ(in_pz, out_pz);
+      }
+    }
+  }
+
+  if (N >= 2) {
+    for (T x : vals) {
+      for (T y : vals) {
+        for (size_t i = 0; i < N; i += 2) {
+          in[i] = x;
+          in[i + 1] = y;
+        }
+        StoreU(st.SortPairsDistance1(d, LoadU(d, in.get())), d, out_a.get());
+        const size_t in_nz =
+            size_t{IsNegZeroScalar(x)} + size_t{IsNegZeroScalar(y)};
+        const size_t in_pz =
+            size_t{IsPosZeroScalar(x)} + size_t{IsPosZeroScalar(y)};
+        for (size_t i = 0; i < N; i += 2) {
+          HWY_ASSERT(!st.Compare1(&out_a[i + 1], &out_a[i]));
+          HWY_ASSERT((out_a[i] == x && out_a[i + 1] == y) ||
+                     (out_a[i] == y && out_a[i + 1] == x));
+          const size_t out_nz = size_t{IsNegZeroScalar(out_a[i])} +
+                                size_t{IsNegZeroScalar(out_a[i + 1])};
+          const size_t out_pz = size_t{IsPosZeroScalar(out_a[i])} +
+                                size_t{IsPosZeroScalar(out_a[i + 1])};
+          HWY_ASSERT_EQ(in_nz, out_nz);
+          HWY_ASSERT_EQ(in_pz, out_pz);
+        }
+      }
+    }
+
+    const size_t num_masks = size_t{1} << HWY_MIN(N, size_t{8});
+    for (size_t mask = 0; mask < num_masks; ++mask) {
+      size_t in_nz = 0;
+      size_t in_pz = 0;
+      for (size_t i = 0; i < N; ++i) {
+        in[i] = ((mask >> (i & 7)) & 1) ? T(-0.0) : T(+0.0);
+        in_nz += size_t{IsNegZeroScalar(in[i])};
+        in_pz += size_t{IsPosZeroScalar(in[i])};
+      }
+      StoreU(st.SortPairsDistance1(d, LoadU(d, in.get())), d, out_a.get());
+      size_t out_nz = 0;
+      size_t out_pz = 0;
+      for (size_t i = 0; i < N; ++i) {
+        out_nz += size_t{IsNegZeroScalar(out_a[i])};
+        out_pz += size_t{IsPosZeroScalar(out_a[i])};
+      }
+      HWY_ASSERT_EQ(in_nz, out_nz);
+      HWY_ASSERT_EQ(in_pz, out_pz);
+    }
+  }
+
+  if (N >= 4) {
+    const size_t num_masks = size_t{1} << HWY_MIN(N, size_t{8});
+    for (size_t mask = 0; mask < num_masks; ++mask) {
+      size_t in_nz = 0;
+      size_t in_pz = 0;
+      for (size_t i = 0; i < N; ++i) {
+        in[i] = ((mask >> (i & 7)) & 1) ? T(-0.0) : T(+0.0);
+        in_nz += size_t{IsNegZeroScalar(in[i])};
+        in_pz += size_t{IsPosZeroScalar(in[i])};
+      }
+      StoreU(st.SortPairsReverse4(d, LoadU(d, in.get())), d, out_a.get());
+      size_t out_nz = 0;
+      size_t out_pz = 0;
+      for (size_t i = 0; i < N; ++i) {
+        out_nz += size_t{IsNegZeroScalar(out_a[i])};
+        out_pz += size_t{IsPosZeroScalar(out_a[i])};
+      }
+      HWY_ASSERT_EQ(in_nz, out_nz);
+      HWY_ASSERT_EQ(in_pz, out_pz);
+    }
+  }
+
+  const size_t max_base =
+      HWY_MIN(SortConstants::BaseCaseNumLanes(N), size_t{140});
+  auto buf = hwy::AllocateAligned<T>(SortConstants::BufNum<T>(N) + N);
+  HWY_ASSERT(buf);
+  uint64_t rng = 42;
+  for (size_t n = 2; n <= max_base; ++n) {
+    auto arr = hwy::AllocateAligned<T>(n);
+    HWY_ASSERT(arr);
+    size_t in_nz = 0;
+    size_t in_pz = 0;
+    for (size_t i = 0; i < n; ++i) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      const uint64_t r = (rng >> 32) & 3;
+      arr[i] = (r == 0)   ? T(-0.0)
+               : (r == 1) ? T(+0.0)
+               : (r == 2) ? T(-1.0)
+                          : T(1.0);
+      in_nz += size_t{IsNegZeroScalar(arr[i])};
+      in_pz += size_t{IsPosZeroScalar(arr[i])};
+    }
+    detail::BaseCase(d, st, arr.get(), n, buf.get());
+    size_t out_nz = 0;
+    size_t out_pz = 0;
+    for (size_t i = 0; i < n; ++i) {
+      out_nz += size_t{IsNegZeroScalar(arr[i])};
+      out_pz += size_t{IsPosZeroScalar(arr[i])};
+      if (i > 0) HWY_ASSERT(!st.Compare1(&arr[i], &arr[i - 1]));
+    }
+    HWY_ASSERT_EQ(in_nz, out_nz);
+    HWY_ASSERT_EQ(in_pz, out_pz);
+  }
+}
+
+HWY_NOINLINE void TestAllSignedZeroNetwork() {
+  TestSignedZeroNetworkFor<OrderAscending<float>>();
+  TestSignedZeroNetworkFor<detail::OrderDescending<float>>();
+#if HWY_HAVE_FLOAT64
+  TestSignedZeroNetworkFor<OrderAscending<double>>();
+  TestSignedZeroNetworkFor<detail::OrderDescending<double>>();
+#endif
+}
+
+template <class Order>
+static HWY_NOINLINE void TestU64SignBoundaryFor() {
+  const SortTag<uint64_t> d;
+  const CappedTag<uint64_t, 1> d1;
+  const SharedTraits<TraitsLane<Order>> st;
+  const size_t N = Lanes(d);
+  constexpr uint64_t kVals[] = {0ULL,
+                                1ULL,
+                                2ULL,
+                                (1ULL << 63) - 2,
+                                (1ULL << 63) - 1,
+                                (1ULL << 63),
+                                (1ULL << 63) + 1,
+                                UINT64_MAX - 1,
+                                UINT64_MAX};
+  constexpr size_t kNumVals = sizeof(kVals) / sizeof(kVals[0]);
+  auto in_a = hwy::AllocateAligned<uint64_t>(N);
+  auto in_b = hwy::AllocateAligned<uint64_t>(N);
+  auto in_c = hwy::AllocateAligned<uint64_t>(N);
+  auto out = hwy::AllocateAligned<uint64_t>(N);
+  HWY_ASSERT(in_a && in_b && in_c && out);
+  for (uint64_t a : kVals) {
+    for (uint64_t b : kVals) {
+      for (uint64_t c : kVals) {
+        uint64_t tmp[3] = {a, b, c};
+        std::sort(tmp, tmp + 3);
+        StoreU(detail::MedianOf3(st, Set(d, a), Set(d, b), Set(d, c)), d,
+               out.get());
+        for (size_t i = 0; i < N; ++i) HWY_ASSERT_EQ(tmp[1], out[i]);
+        uint64_t out1 = 0;
+        StoreU(detail::MedianOf3(st, Set(d1, a), Set(d1, b), Set(d1, c)), d1,
+               &out1);
+        HWY_ASSERT_EQ(tmp[1], out1);
+      }
+    }
+  }
+
+  // Exercise varied per-lane boundary triples across all N lanes.
+  uint64_t med_rng = 314159;
+  for (size_t iter = 0; iter < 128; ++iter) {
+    for (size_t i = 0; i < N; ++i) {
+      med_rng = med_rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      in_a[i] = kVals[(med_rng >> 32) % kNumVals];
+      med_rng = med_rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      in_b[i] = kVals[(med_rng >> 32) % kNumVals];
+      med_rng = med_rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      in_c[i] = kVals[(med_rng >> 32) % kNumVals];
+    }
+    StoreU(detail::MedianOf3(st, LoadU(d, in_a.get()), LoadU(d, in_b.get()),
+                             LoadU(d, in_c.get())),
+           d, out.get());
+    for (size_t i = 0; i < N; ++i) {
+      uint64_t tmp[3] = {in_a[i], in_b[i], in_c[i]};
+      std::sort(tmp, tmp + 3);
+      HWY_ASSERT_EQ(tmp[1], out[i]);
+    }
+  }
+
+  auto buf =
+      hwy::AllocateAligned<uint64_t>(SortConstants::BufNum<uint64_t>(N) + N);
+  HWY_ASSERT(buf);
+  uint64_t rng = 777;
+  for (size_t n = 2; n <= SortConstants::BaseCaseNumLanes(N); ++n) {
+    std::vector<uint64_t> orig(n);
+    auto arr = hwy::AllocateAligned<uint64_t>(n);
+    HWY_ASSERT(arr);
+    for (size_t i = 0; i < n; ++i) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      orig[i] = kVals[(rng >> 32) % kNumVals];
+      arr[i] = orig[i];
+    }
+    detail::BaseCase(d, st, arr.get(), n, buf.get());
+    std::sort(orig.begin(), orig.end());
+    if (!Order::Order::IsAscending()) std::reverse(orig.begin(), orig.end());
+    for (size_t i = 0; i < n; ++i) HWY_ASSERT_EQ(orig[i], arr[i]);
+  }
+}
+
+template <class Order>
+static HWY_NOINLINE void TestKV64SignBoundaryFor() {
+  const SortTag<uint64_t> d;
+  const SharedTraits<TraitsLane<Order>> st;
+  const size_t N = Lanes(d);
+  // Upper 32-bit sign-boundary keys (0x7FFFFFFF / 0x80000000) with equal-key
+  // ties carrying distinct lower 32-bit payloads.
+  constexpr uint64_t kVals[] = {
+      (0x00000000ULL << 32) | 0x00000001ULL,
+      (0x00000000ULL << 32) | 0xFFFFFFFFULL,
+      (0x7FFFFFFEULL << 32) | 0x12345678ULL,
+      (0x7FFFFFFFULL << 32) | 0x00000000ULL,
+      (0x7FFFFFFFULL << 32) | 0x7FFFFFFFULL,
+      (0x7FFFFFFFULL << 32) | 0xAAAAAAAAULL,
+      (0x80000000ULL << 32) | 0x00000000ULL,
+      (0x80000000ULL << 32) | 0x12345678ULL,
+      (0x80000000ULL << 32) | 0xFFFFFFFFULL,
+      (0x80000001ULL << 32) | 0x80000000ULL,
+      (0xFFFFFFFFULL << 32) | 0x00000000ULL,
+      (0xFFFFFFFFULL << 32) | 0xDEADBEEFULL,
+  };
+  constexpr size_t kNumVals = sizeof(kVals) / sizeof(kVals[0]);
+
+  auto buf =
+      hwy::AllocateAligned<uint64_t>(SortConstants::BufNum<uint64_t>(N) + N);
+  HWY_ASSERT(buf);
+  uint64_t rng = 888;
+  for (size_t n = 2; n <= SortConstants::BaseCaseNumLanes(N); ++n) {
+    std::vector<uint64_t> orig(n);
+    auto arr = hwy::AllocateAligned<uint64_t>(n);
+    HWY_ASSERT(arr);
+    for (size_t i = 0; i < n; ++i) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      orig[i] = kVals[(rng >> 32) % kNumVals];
+      arr[i] = orig[i];
+    }
+    detail::BaseCase(d, st, arr.get(), n, buf.get());
+    for (size_t i = 1; i < n; ++i) {
+      HWY_ASSERT(!st.Compare1(&arr[i], &arr[i - 1]));
+    }
+    std::vector<uint64_t> out(arr.get(), arr.get() + n);
+    std::sort(orig.begin(), orig.end());
+    std::sort(out.begin(), out.end());
+    HWY_ASSERT(orig == out);
+  }
+}
+
+HWY_NOINLINE void TestAllU64SignBoundary() {
+  TestU64SignBoundaryFor<OrderAscending<uint64_t>>();
+  TestU64SignBoundaryFor<detail::OrderDescending<uint64_t>>();
+  TestKV64SignBoundaryFor<detail::OrderAscendingKV64>();
+  TestKV64SignBoundaryFor<detail::OrderDescendingKV64>();
+}
+
+template <typename T>
+static HWY_NOINLINE void TestBaseCaseGuardsFor() {
+  const SortTag<T> d;
+  const SharedTraits<TraitsLane<OrderAscending<T>>> st;
+  const size_t N = Lanes(d);
+  const size_t max_n = SortConstants::BaseCaseNumLanes(N);
+  constexpr size_t kGuard = 16;
+  const T kCanary = static_cast<T>(0x5A5A);
+  const size_t buf_n = SortConstants::BufNum<T>(N);
+  auto buf = hwy::AllocateAligned<T>(buf_n + 2 * kGuard);
+  HWY_ASSERT(buf);
+  uint64_t rng = 999;
+  for (size_t n = 1; n <= max_n; ++n) {
+    std::vector<T> raw(n + 2 * kGuard, kCanary);
+    std::vector<T> orig(n);
+    for (size_t i = 0; i < n; ++i) {
+      rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+      // Disjoint from kCanary (0x5A5A) so accidental canary copies fail.
+      orig[i] = static_cast<T>((rng >> 32) & 0x3FFF);
+      raw[kGuard + i] = orig[i];
+    }
+    for (size_t i = buf_n; i < buf_n + 2 * kGuard; ++i) buf[i] = kCanary;
+    detail::BaseCase(d, st, raw.data() + kGuard, n, buf.get());
+    for (size_t i = 0; i < kGuard; ++i) {
+      HWY_ASSERT_EQ(kCanary, raw[i]);
+      HWY_ASSERT_EQ(kCanary, raw[kGuard + n + i]);
+    }
+    for (size_t i = buf_n; i < buf_n + 2 * kGuard; ++i) {
+      HWY_ASSERT_EQ(kCanary, buf[i]);
+    }
+    std::sort(orig.begin(), orig.end());
+    for (size_t i = 0; i < n; ++i) HWY_ASSERT_EQ(orig[i], raw[kGuard + i]);
+  }
+}
+
+HWY_NOINLINE void TestAllBaseCaseGuards() {
+  TestBaseCaseGuardsFor<uint16_t>();
+  TestBaseCaseGuardsFor<int32_t>();
+  TestBaseCaseGuardsFor<uint64_t>();
+  TestBaseCaseGuardsFor<float>();
+#if HWY_HAVE_FLOAT64
+  TestBaseCaseGuardsFor<double>();
+#endif
+}
+
+HWY_NOINLINE void TestAllTryPresortedGuard() {
+  const SortTag<int64_t> d;
+  const SharedTraits<TraitsLane<OrderAscending<int64_t>>> st;
+  const size_t N = Lanes(d);
+  constexpr size_t kS = SortConstants::SampleLanes<int64_t>();
+  constexpr size_t kNum = 1024;
+  auto keys = hwy::AllocateAligned<int64_t>(kNum);
+  auto buf =
+      hwy::AllocateAligned<int64_t>(SortConstants::BufNum<int64_t>(N) + N);
+  HWY_ASSERT(keys && buf);
+  for (size_t i = 0; i < kNum; ++i) keys[i] = static_cast<int64_t>(i);
+  for (size_t i = 0; i < kS; ++i) buf[i] = static_cast<int64_t>(i * 10);
+  // Below the level threshold (49), the inline guard must short-circuit.
+  HWY_ASSERT(!detail::TryPresorted(d, st, keys.get(), kNum, buf.get(), 48));
+  const bool res = detail::TryPresorted(d, st, keys.get(), kNum, buf.get(), 49);
+  // Exercises both narrow targets (HWY_MIN_BYTES <= 16 and <= 4 int64_t lanes,
+  // where remaining_levels >= 49 enters TryPresortedSlow and detects the
+  // presorted input) and wider targets (where TryPresorted is disabled at
+  // compile time and always returns false).
+#if HWY_MIN_BYTES <= 16
+  if (MaxLanes(d) <= 4) {
+    HWY_ASSERT(res);
+    // Unsorted sample (> 1 inversion) must still return false on the slow path.
+    for (size_t i = 0; i < kS; ++i) {
+      buf[i] = static_cast<int64_t>((i & 1) ? 0 : kS * 20);
+    }
+    HWY_ASSERT(!detail::TryPresorted(d, st, keys.get(), kNum, buf.get(), 49));
+  } else {
+    HWY_ASSERT(!res);
+  }
+#else
+  HWY_ASSERT(!res);
+#endif
+}
+
 #else
 static void TestAllFloatLargerSmaller() {}
 static void TestAllFloatInf() {}
@@ -736,6 +1113,10 @@ static void TestAllPartition() {}
 static void TestSignedZeroPartition() {}
 static void TestAllGenerator() {}
 static void TestAllSmallPivot() {}
+static void TestAllSignedZeroNetwork() {}
+static void TestAllU64SignBoundary() {}
+static void TestAllBaseCaseGuards() {}
+static void TestAllTryPresortedGuard() {}
 #endif  // VQSORT_ENABLED
 
 }  // namespace
@@ -756,6 +1137,10 @@ HWY_EXPORT_AND_TEST_P(SortTest, TestAllPartition);
 HWY_EXPORT_AND_TEST_P(SortTest, TestSignedZeroPartition);
 HWY_EXPORT_AND_TEST_P(SortTest, TestAllGenerator);
 HWY_EXPORT_AND_TEST_P(SortTest, TestAllSmallPivot);
+HWY_EXPORT_AND_TEST_P(SortTest, TestAllSignedZeroNetwork);
+HWY_EXPORT_AND_TEST_P(SortTest, TestAllU64SignBoundary);
+HWY_EXPORT_AND_TEST_P(SortTest, TestAllBaseCaseGuards);
+HWY_EXPORT_AND_TEST_P(SortTest, TestAllTryPresortedGuard);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy
