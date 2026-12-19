@@ -18,7 +18,9 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <algorithm>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "hwy/aligned_allocator.h"  // IsAligned
@@ -727,6 +729,153 @@ HWY_NOINLINE void TestAllSmallPivot() {
   }
 }
 
+template <class Traits>
+static HWY_NOINLINE void TestPartitionGuardsForTraits() {
+  using LaneType = typename Traits::LaneType;
+  // Cap to 512 bits for >512-bit RVV safety (matching TestPartition).
+  const CappedTag<LaneType, 64 / sizeof(LaneType)> d;
+  const SharedTraits<Traits> st;
+  const size_t N = Lanes(d);
+  constexpr size_t N1 = st.LanesPerKey();
+  constexpr bool kIs128 = Traits::Is128();
+  constexpr bool kIsKV64 = Traits::IsKV() && !kIs128;
+  constexpr size_t kGuard = 16;
+
+  LaneType kCanary;
+  if constexpr (kIs128 || kIsKV64) {
+    kCanary = static_cast<LaneType>((uint64_t{0x3C3C} << 32) | 0x3C3Cu);
+  } else {
+    kCanary = static_cast<LaneType>(0x3C3C);
+  }
+
+  const size_t buf_n = SortConstants::BufNum<LaneType>(N);
+  auto buf = hwy::AllocateAligned<LaneType>(buf_n + 2 * kGuard);
+  HWY_ASSERT(buf);
+  uint64_t rng = 2026;
+
+  auto make_key = [](int64_t key_val, uint64_t payload, LaneType* out) {
+    if constexpr (kIs128) {
+      out[0] = static_cast<LaneType>(payload);
+      out[1] = static_cast<LaneType>(key_val);
+    } else if constexpr (kIsKV64) {
+      out[0] = static_cast<LaneType>((static_cast<uint64_t>(key_val) << 32) |
+                                     (payload & 0xFFFFFFFFULL));
+      out[1] = 0;
+    } else {
+      (void)payload;
+      out[0] = static_cast<LaneType>(key_val);
+      out[1] = 0;
+    }
+  };
+
+  std::vector<size_t> sizes;
+#if HWY_IS_DEBUG_BUILD
+  for (size_t n = 2 * N + N1; n <= 3 * N + 3; n += N1) sizes.push_back(n);
+  for (size_t n = 9 * N; n <= 11 * N + 3; n += N1) sizes.push_back(n);
+  // Also cover num >= 13 * N so -c dbg executes the hoisted load_ptr
+  // while (readL != readR) loop with HWY_DASSERTs enabled.
+  sizes.push_back(13 * N);
+  sizes.push_back(13 * N + N1);
+  sizes.push_back(14 * N + (N1 == 1 ? size_t{3} : N1));
+  sizes.push_back(17 * N + N1);
+#else
+  for (size_t n = 2 * N + N1; n <= 20 * N + 5; n += N1) sizes.push_back(n);
+#endif
+
+  // Test positive pivots (exercises LoadN zero-padded tail masking in
+  // OrderDescending) and, for signed/float types, negative pivots (exercises
+  // LoadN zero-padded tail masking in OrderAscending).
+  const int num_shifts = hwy::IsSigned<LaneType>() ? 2 : 1;
+  for (int shift_idx = 0; shift_idx < num_shifts; ++shift_idx) {
+    const int64_t shift = (shift_idx == 0) ? 0 : -100;
+    LaneType piv_key[2] = {0, 0};
+    make_key(50 + shift, 5, piv_key);
+    const auto pivot = st.SetKey(d, piv_key);
+
+    for (size_t n : sizes) {
+      for (int mode = 0; mode < 4; ++mode) {
+        std::vector<LaneType> raw(n + 2 * kGuard, kCanary);
+        std::vector<LaneType> orig(n);
+        for (size_t i = 0; i < n; i += N1) {
+          int64_t key_val;
+          if (mode == 0) {
+            rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+            key_val = static_cast<int64_t>((rng >> 32) % 100) + shift;
+          } else if (mode == 1) {
+            key_val = 10 + shift;  // all <= pivot (asc) / > pivot (desc)
+          } else if (mode == 2) {
+            key_val = 90 + shift;  // all > pivot (asc) / <= pivot (desc)
+          } else {
+            key_val = (((i / N1) & 1) ? 10 : 90) + shift;  // alternating
+          }
+          LaneType elem[2] = {0, 0};
+          make_key(key_val, static_cast<uint64_t>(i + 1), elem);
+          for (size_t lane = 0; lane < N1; ++lane) {
+            orig[i + lane] = elem[lane];
+            raw[kGuard + i + lane] = elem[lane];
+          }
+        }
+        for (size_t i = buf_n; i < buf_n + 2 * kGuard; ++i) buf[i] = kCanary;
+        const size_t border =
+            detail::Partition(d, st, raw.data() + kGuard, n, pivot, buf.get());
+        HWY_ASSERT(border <= n);
+        for (size_t i = 0; i < kGuard; ++i) {
+          HWY_ASSERT_EQ(kCanary, raw[i]);
+          HWY_ASSERT_EQ(kCanary, raw[kGuard + n + i]);
+        }
+        for (size_t i = buf_n; i < buf_n + 2 * kGuard; ++i) {
+          HWY_ASSERT_EQ(kCanary, buf[i]);
+        }
+        VerifyPartition(st, raw.data() + kGuard, 0, border, n, N1, piv_key);
+        if constexpr (kIs128) {
+          std::vector<std::pair<LaneType, LaneType>> orig_pairs;
+          std::vector<std::pair<LaneType, LaneType>> out_pairs;
+          orig_pairs.reserve(n / 2);
+          out_pairs.reserve(n / 2);
+          for (size_t i = 0; i < n; i += 2) {
+            orig_pairs.emplace_back(orig[i], orig[i + 1]);
+            out_pairs.emplace_back(raw[kGuard + i], raw[kGuard + i + 1]);
+          }
+          std::sort(orig_pairs.begin(), orig_pairs.end());
+          std::sort(out_pairs.begin(), out_pairs.end());
+          HWY_ASSERT(orig_pairs == out_pairs);
+        } else {
+          std::vector<LaneType> out(raw.data() + kGuard,
+                                    raw.data() + kGuard + n);
+          std::sort(orig.begin(), orig.end());
+          std::sort(out.begin(), out.end());
+          HWY_ASSERT(orig == out);
+        }
+      }
+    }
+  }
+}
+
+HWY_NOINLINE void TestAllPartitionGuards() {
+  TestPartitionGuardsForTraits<TraitsLane<OrderAscending<uint16_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescending<uint16_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<OrderAscending<int32_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescending<int32_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<OrderAscending<int64_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescending<int64_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<OrderAscending<uint64_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescending<uint64_t>>>();
+  TestPartitionGuardsForTraits<TraitsLane<OrderAscending<float>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescending<float>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderAscendingKV64>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescendingKV64>>();
+#if HWY_HAVE_FLOAT64
+  TestPartitionGuardsForTraits<TraitsLane<OrderAscending<double>>>();
+  TestPartitionGuardsForTraits<TraitsLane<detail::OrderDescending<double>>>();
+#endif
+#if !HAVE_INTEL && !HWY_BROKEN_U128
+  TestPartitionGuardsForTraits<Traits128<OrderAscending128>>();
+  TestPartitionGuardsForTraits<Traits128<OrderDescending128>>();
+  TestPartitionGuardsForTraits<Traits128<detail::OrderAscendingKV128>>();
+  TestPartitionGuardsForTraits<Traits128<detail::OrderDescendingKV128>>();
+#endif
+}
+
 #else
 static void TestAllFloatLargerSmaller() {}
 static void TestAllFloatInf() {}
@@ -736,6 +885,7 @@ static void TestAllPartition() {}
 static void TestSignedZeroPartition() {}
 static void TestAllGenerator() {}
 static void TestAllSmallPivot() {}
+static void TestAllPartitionGuards() {}
 #endif  // VQSORT_ENABLED
 
 }  // namespace
@@ -756,6 +906,7 @@ HWY_EXPORT_AND_TEST_P(SortTest, TestAllPartition);
 HWY_EXPORT_AND_TEST_P(SortTest, TestSignedZeroPartition);
 HWY_EXPORT_AND_TEST_P(SortTest, TestAllGenerator);
 HWY_EXPORT_AND_TEST_P(SortTest, TestAllSmallPivot);
+HWY_EXPORT_AND_TEST_P(SortTest, TestAllPartitionGuards);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy
