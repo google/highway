@@ -181,7 +181,7 @@ static HWY_INLINE Ticks Start() {
       // "cc" = flags modified by SHL.
       : "rdx", "memory", "cc");
 #elif HWY_ARCH_RISCV
-  asm volatile("fence; rdtime %0" : "=r"(t));
+  asm volatile("fence; rdtime %0" : "=r"(t) : : "memory");
 #elif defined(_WIN32) || defined(_WIN64)
   LARGE_INTEGER counter;
   (void)QueryPerformanceCounter(&counter);
