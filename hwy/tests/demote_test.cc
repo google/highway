@@ -864,8 +864,32 @@ class TestShiftRightAndDemote2To {
       Verify<static_cast<int>(sizeof(TN) * 8 - 1)>(dn, d, a, b, __FILE__,
                                                    __LINE__);
       Verify<static_cast<int>(sizeof(TN) * 8)>(dn, d, a, b, __FILE__, __LINE__);
+      Verify<static_cast<int>(sizeof(TN) * 8 + 1)>(dn, d, a, b, __FILE__,
+                                                   __LINE__);
       Verify<static_cast<int>(sizeof(T) * 8 - 1)>(dn, d, a, b, __FILE__,
                                                   __LINE__);
+    }
+
+    // Deterministic boundary & lane-order sweep (critical for u16->u8 k=1,8,9).
+    HWY_IF_CONSTEXPR (sizeof(T) == 2 && !IsSigned<T>()) {
+      static constexpr uint16_t kEdges[] = {0,     1,     127,   128,   129,
+                                            255,   256,   32767, 32768, 65151,
+                                            65152, 65407, 65408, 65534, 65535};
+      constexpr size_t kNumEdges = sizeof(kEdges) / sizeof(kEdges[0]);
+      for (size_t rot = 0; rot < twiceN; ++rot) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          from[i] = static_cast<T>(kEdges[(i + rot) % kNumEdges]);
+        }
+        const auto a = Load(d, from.get());
+        const auto b = Load(d, from.get() + N);
+        Verify<0>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<1>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<2>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<7>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<8>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<9>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<15>(dn, d, a, b, __FILE__, __LINE__);
+      }
     }
   }
 #endif

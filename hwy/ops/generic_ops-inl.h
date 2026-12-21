@@ -5857,6 +5857,30 @@ HWY_API VFromD<DN> RoundingShiftRightAndDemoteTo(DN dn, V v) {
 #define HWY_NATIVE_SHIFT_RIGHT_AND_REORDER_DEMOTE2
 #endif
 
+#if HWY_TARGET <= HWY_AVX3_DL
+namespace detail {
+template <class DN, class V, HWY_IF_V_SIZE_D(DN, 64), HWY_IF_U8_D(DN),
+          HWY_IF_U16_D(DFromV<V>)>
+HWY_INLINE VFromD<DN> X86OrderedHighBytesToU8(DN dn, V a, V b) {
+  alignas(64) static constexpr uint8_t kOddBytes[64] = {
+      1,   3,   5,   7,   9,   11,  13,  15,  17,  19,  21,  23,  25,
+      27,  29,  31,  33,  35,  37,  39,  41,  43,  45,  47,  49,  51,
+      53,  55,  57,  59,  61,  63,  65,  67,  69,  71,  73,  75,  77,
+      79,  81,  83,  85,  87,  89,  91,  93,  95,  97,  99,  101, 103,
+      105, 107, 109, 111, 113, 115, 117, 119, 121, 123, 125, 127};
+  return VFromD<DN>{
+      _mm512_permutex2var_epi8(a.raw, Load(dn, kOddBytes).raw, b.raw)};
+}
+template <class DN, class V,
+          hwy::EnableIf<!(HWY_MAX_LANES_D(DN) * sizeof(TFromD<DN>) == 64 &&
+                          IsSame<TFromD<DN>, uint8_t>() &&
+                          IsSame<TFromV<V>, uint16_t>())>* = nullptr>
+HWY_INLINE VFromD<DN> X86OrderedHighBytesToU8(DN dn, V a, V b) {
+  return OrderedDemote2To(dn, ShiftRight<8>(a), ShiftRight<8>(b));
+}
+}  // namespace detail
+#endif  // HWY_TARGET <= HWY_AVX3_DL
+
 template <int kShiftAmt, class DN, class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DN),
           HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
           hwy::EnableIf<(sizeof(TFromD<DN>) < sizeof(TFromV<V>))>* = nullptr>
@@ -5865,6 +5889,16 @@ HWY_API VFromD<DN> ReorderShiftRightAndDemote2To(DN dn, V a, V b) {
   static_assert(
       0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
       "kShiftAmt is out of range");
+#if HWY_TARGET <= HWY_SSE2
+  // For u16->u8 with kShiftAmt >= 1, ShiftRight<kShiftAmt>(v) <= 0x7FFF, so
+  // BitCast to int16_t skips the redundant Min(v, 0x7FFF) clamp before packus.
+  HWY_IF_CONSTEXPR(IsSame<T, uint16_t>() && IsSame<TFromD<DN>, uint8_t>() &&
+                   kShiftAmt >= 1) {
+    const RebindToSigned<DFromV<V>> di;
+    return ReorderDemote2To(dn, BitCast(di, ShiftRight<kShiftAmt>(a)),
+                            BitCast(di, ShiftRight<kShiftAmt>(b)));
+  }
+#endif
   return ReorderDemote2To(dn, ShiftRight<kShiftAmt>(a),
                           ShiftRight<kShiftAmt>(b));
 }
@@ -5877,6 +5911,29 @@ HWY_API VFromD<DN> ReorderRoundingShiftRightAndDemote2To(DN dn, V a, V b) {
   static_assert(
       0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
       "kShiftAmt is out of range");
+#if HWY_TARGET <= HWY_SSE2
+  HWY_IF_CONSTEXPR(IsSame<T, uint16_t>() && IsSame<TFromD<DN>, uint8_t>() &&
+                   kShiftAmt >= 1) {
+    const DFromV<V> du;
+    const RebindToSigned<DFromV<V>> di;
+    // On VEX/EVEX (AVX2+), SaturatedAdd folds unaligned loads into vpaddusw
+    // and guarantees shifted results <= 0x7FFF for all k in [1..8]. On SSE,
+    // use SaturatedAdd for k==1 (where AverageRound can reach 0x8000) and
+    // RoundingShiftRight + BitCast(di) for k in [2..15].
+    HWY_IF_CONSTEXPR((HWY_TARGET <= HWY_AVX2 && kShiftAmt <= 8) ||
+                     kShiftAmt == 1) {
+      constexpr int kSafeShift =
+          (kShiftAmt >= 1 && kShiftAmt <= 8) ? kShiftAmt : 1;
+      const auto bias = Set(du, static_cast<T>(uint32_t{1} << (kSafeShift - 1)));
+      const auto ra = ShiftRight<kSafeShift>(SaturatedAdd(a, bias));
+      const auto rb = ShiftRight<kSafeShift>(SaturatedAdd(b, bias));
+      return ReorderDemote2To(dn, BitCast(di, ra), BitCast(di, rb));
+    } else {
+      return ReorderDemote2To(dn, BitCast(di, RoundingShiftRight<kShiftAmt>(a)),
+                              BitCast(di, RoundingShiftRight<kShiftAmt>(b)));
+    }
+  }
+#endif
   return ReorderDemote2To(dn, RoundingShiftRight<kShiftAmt>(a),
                           RoundingShiftRight<kShiftAmt>(b));
 }
@@ -5889,6 +5946,19 @@ HWY_API VFromD<DN> OrderedShiftRightAndDemote2To(DN dn, V a, V b) {
   static_assert(
       0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
       "kShiftAmt is out of range");
+#if HWY_TARGET <= HWY_SSE2
+  HWY_IF_CONSTEXPR(IsSame<T, uint16_t>() && IsSame<TFromD<DN>, uint8_t>() &&
+                   kShiftAmt >= 1) {
+#if HWY_TARGET <= HWY_AVX3_DL
+    HWY_IF_CONSTEXPR(kShiftAmt == 8 && dn.MaxBytes() == 64) {
+      return detail::X86OrderedHighBytesToU8(dn, a, b);
+    }
+#endif
+    const RebindToSigned<DFromV<V>> di;
+    return OrderedDemote2To(dn, BitCast(di, ShiftRight<kShiftAmt>(a)),
+                            BitCast(di, ShiftRight<kShiftAmt>(b)));
+  }
+#endif
   return OrderedDemote2To(dn, ShiftRight<kShiftAmt>(a),
                           ShiftRight<kShiftAmt>(b));
 }
@@ -5901,6 +5971,32 @@ HWY_API VFromD<DN> OrderedRoundingShiftRightAndDemote2To(DN dn, V a, V b) {
   static_assert(
       0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
       "kShiftAmt is out of range");
+#if HWY_TARGET <= HWY_SSE2
+  HWY_IF_CONSTEXPR(IsSame<T, uint16_t>() && IsSame<TFromD<DN>, uint8_t>() &&
+                   kShiftAmt >= 1) {
+    const DFromV<V> du;
+    const RebindToSigned<DFromV<V>> di;
+#if HWY_TARGET <= HWY_AVX3_DL
+    HWY_IF_CONSTEXPR(kShiftAmt == 8 && dn.MaxBytes() == 64) {
+      const auto bias = Set(du, static_cast<T>(128));
+      return detail::X86OrderedHighBytesToU8(dn, SaturatedAdd(a, bias),
+                                             SaturatedAdd(b, bias));
+    }
+#endif
+    HWY_IF_CONSTEXPR((HWY_TARGET <= HWY_AVX2 && kShiftAmt <= 8) ||
+                     kShiftAmt == 1) {
+      constexpr int kSafeShift =
+          (kShiftAmt >= 1 && kShiftAmt <= 8) ? kShiftAmt : 1;
+      const auto bias = Set(du, static_cast<T>(uint32_t{1} << (kSafeShift - 1)));
+      const auto ra = ShiftRight<kSafeShift>(SaturatedAdd(a, bias));
+      const auto rb = ShiftRight<kSafeShift>(SaturatedAdd(b, bias));
+      return OrderedDemote2To(dn, BitCast(di, ra), BitCast(di, rb));
+    } else {
+      return OrderedDemote2To(dn, BitCast(di, RoundingShiftRight<kShiftAmt>(a)),
+                              BitCast(di, RoundingShiftRight<kShiftAmt>(b)));
+    }
+  }
+#endif
   return OrderedDemote2To(dn, RoundingShiftRight<kShiftAmt>(a),
                           RoundingShiftRight<kShiftAmt>(b));
 }
