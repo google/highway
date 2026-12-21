@@ -3501,6 +3501,44 @@ HWY_INLINE Mask128<T, N> operator>(Vec128<T, N> a, Vec128<T, N> b) {
 // ------------------------------ Weak inequality
 
 namespace detail {
+#if HWY_TARGET <= HWY_SSE4
+template <size_t N>
+HWY_INLINE Mask128<int8_t, N> GeImpl(hwy::SignedTag, Vec128<int8_t, N> a,
+                                     Vec128<int8_t, N> b) {
+  return Mask128<int8_t, N>{_mm_cmpeq_epi8(_mm_max_epi8(a.raw, b.raw), a.raw)};
+}
+template <size_t N>
+HWY_INLINE Mask128<int16_t, N> GeImpl(hwy::SignedTag, Vec128<int16_t, N> a,
+                                      Vec128<int16_t, N> b) {
+  return Mask128<int16_t, N>{
+      _mm_cmpeq_epi16(_mm_max_epi16(a.raw, b.raw), a.raw)};
+}
+template <size_t N>
+HWY_INLINE Mask128<int32_t, N> GeImpl(hwy::SignedTag, Vec128<int32_t, N> a,
+                                      Vec128<int32_t, N> b) {
+  return Mask128<int32_t, N>{
+      _mm_cmpeq_epi32(_mm_max_epi32(a.raw, b.raw), a.raw)};
+}
+template <size_t N>
+HWY_INLINE Mask128<uint8_t, N> GeImpl(hwy::UnsignedTag, Vec128<uint8_t, N> a,
+                                      Vec128<uint8_t, N> b) {
+  return Mask128<uint8_t, N>{
+      _mm_cmpeq_epi8(_mm_max_epu8(a.raw, b.raw), a.raw)};
+}
+template <size_t N>
+HWY_INLINE Mask128<uint16_t, N> GeImpl(hwy::UnsignedTag, Vec128<uint16_t, N> a,
+                                       Vec128<uint16_t, N> b) {
+  return Mask128<uint16_t, N>{
+      _mm_cmpeq_epi16(_mm_max_epu16(a.raw, b.raw), a.raw)};
+}
+template <size_t N>
+HWY_INLINE Mask128<uint32_t, N> GeImpl(hwy::UnsignedTag, Vec128<uint32_t, N> a,
+                                       Vec128<uint32_t, N> b) {
+  return Mask128<uint32_t, N>{
+      _mm_cmpeq_epi32(_mm_max_epu32(a.raw, b.raw), a.raw)};
+}
+#endif  // HWY_TARGET <= HWY_SSE4
+
 template <typename T, size_t N>
 HWY_INLINE Mask128<T, N> GeImpl(hwy::SignedTag tag, Vec128<T, N> a,
                                 Vec128<T, N> b) {
@@ -8055,12 +8093,12 @@ HWY_API Vec128<double, N> MaxNumber(Vec128<double, N> a, Vec128<double, N> b) {
 // than AVX10.2
 template <class V, HWY_IF_FLOAT_OR_SPECIAL_V(V)>
 HWY_API V MinNumber(V a, V b) {
-  return Min(a, IfThenElse(IsNaN(b), a, b));
+  return IfThenElse(IsNaN(b), a, Min(a, b));
 }
 
 template <class V, HWY_IF_FLOAT_OR_SPECIAL_V(V)>
 HWY_API V MaxNumber(V a, V b) {
-  return Max(a, IfThenElse(IsNaN(b), a, b));
+  return IfThenElse(IsNaN(b), a, Max(a, b));
 }
 
 #endif
@@ -12333,12 +12371,13 @@ HWY_API VFromD<DI32> SumOfMulQuadAccumulate(DI32 di32,
                                             VFromD<Repartition<int8_t, DI32>> b,
                                             VFromD<DI32> sum) {
   const Repartition<uint8_t, decltype(di32)> du8;
-
-  const auto a_u = BitCast(du8, a);
-  const auto result_sum_0 = SumOfMulQuadAccumulate(di32, a_u, b, sum);
-  const auto result_sum_1 = ShiftLeft<8>(
-      SumOfMulQuadAccumulate(di32, ShiftRight<7>(a_u), b, Zero(di32)));
-  return result_sum_0 - result_sum_1;
+  // Bias signed int8 a by +128 (XOR 0x80 -> uint8 [0..255]) so both vpdpbusd
+  // issue in parallel without GFNI shift or ShiftLeft<8>.
+  const auto kBias = Set(du8, uint8_t{0x80});
+  const auto a_biased = Xor(BitCast(du8, a), kBias);
+  const auto sum_biased = SumOfMulQuadAccumulate(di32, a_biased, b, sum);
+  const auto bias_term = SumOfMulQuadAccumulate(di32, kBias, b, Zero(di32));
+  return sum_biased - bias_term;
 }
 #endif  // HWY_X86_HAVE_AVX10_2_OPS
 
@@ -12360,17 +12399,16 @@ template <class DU32, HWY_IF_U32_D(DU32)>
 HWY_API VFromD<DU32> SumOfMulQuadAccumulate(
     DU32 du32, VFromD<Repartition<uint8_t, DU32>> a,
     VFromD<Repartition<uint8_t, DU32>> b, VFromD<DU32> sum) {
-  const Repartition<uint8_t, decltype(du32)> du8;
-  const RebindToSigned<decltype(du8)> di8;
+  const Repartition<int8_t, decltype(du32)> di8;
   const RebindToSigned<decltype(du32)> di32;
-
-  const auto b_i = BitCast(di8, b);
-  const auto result_sum_0 =
-      SumOfMulQuadAccumulate(di32, a, b_i, BitCast(di32, sum));
-  const auto result_sum_1 = ShiftLeft<8>(
-      SumOfMulQuadAccumulate(di32, a, BroadcastSignBit(b_i), Zero(di32)));
-
-  return BitCast(du32, result_sum_0 - result_sum_1);
+  // Bias unsigned uint8 b by -128 (XOR 0x80 -> int8 [-128..127]) so both
+  // vpdpbusd issue in parallel without BroadcastSignBit or ShiftLeft<8>.
+  const auto kBias = Set(di8, int8_t{-128});
+  const auto b_biased = Xor(BitCast(di8, b), kBias);
+  const auto sum_biased =
+      SumOfMulQuadAccumulate(di32, a, b_biased, BitCast(di32, sum));
+  const auto bias_term = SumOfMulQuadAccumulate(di32, a, kBias, Zero(di32));
+  return BitCast(du32, sum_biased - bias_term);
 }
 #endif  // HWY_X86_HAVE_AVX10_2_OPS
 
@@ -15764,7 +15802,7 @@ HWY_API VFromD<D> SumOfLanes(D d, VFromD<D> v) {
 }
 
 #if HWY_TARGET <= HWY_SSE4
-// We provide specializations of u8x8, u16x8, i16x8, and u8 and i8 vectors of
+// We provide specializations of u8x8, and u8, i8, u16, and i16 vectors of
 // 16 or more bytes, so exclude those.
 #undef HWY_IF_MINMAX_OF_LANES_D
 #define HWY_IF_MINMAX_OF_LANES_D(D)                                      \
@@ -15773,7 +15811,7 @@ HWY_API VFromD<D> SumOfLanes(D d, VFromD<D> v) {
           (!hwy::IsSame<TFromD<D>, uint8_t>() || HWY_V_SIZE_D(D) < 8) && \
           (!hwy::IsSame<TFromD<D>, int8_t>() || HWY_V_SIZE_D(D) < 16) && \
           (!hwy::IsSameEither<TFromD<D>, uint16_t, int16_t>() ||         \
-           HWY_V_SIZE_D(D) != 16)>* = nullptr
+           HWY_V_SIZE_D(D) < 16)>* = nullptr
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U16_D(D)>
 HWY_API Vec128<uint16_t> MinOfLanes(D /* tag */, Vec128<uint16_t> v) {

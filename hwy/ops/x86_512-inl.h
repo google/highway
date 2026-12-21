@@ -6470,13 +6470,10 @@ HWY_API VFromD<D> Reverse(D d, const VFromD<D> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> Reverse4(D d, const VFromD<D> v) {
-  const RebindToSigned<decltype(d)> di;
-  alignas(64) static constexpr int16_t kReverse4[32] = {
-      3,  2,  1,  0,  7,  6,  5,  4,  11, 10, 9,  8,  15, 14, 13, 12,
-      19, 18, 17, 16, 23, 22, 21, 20, 27, 26, 25, 24, 31, 30, 29, 28};
-  const Vec512<int16_t> idx = Load(di, kReverse4);
-  return BitCast(d, Vec512<int16_t>{
-                        _mm512_permutexvar_epi16(idx.raw, BitCast(di, v).raw)});
+  const Repartition<uint8_t, decltype(d)> du8;
+  const auto idx = Dup128VecFromValues(du8, 6, 7, 4, 5, 2, 3, 0, 1, 14, 15, 12,
+                                       13, 10, 11, 8, 9);
+  return BitCast(d, TableLookupBytes(BitCast(du8, v), idx));
 }
 
 // 32 bit Reverse4 defined in x86_128.
@@ -6494,13 +6491,10 @@ HWY_API VFromD<D> Reverse4(D /* tag */, VFromD<D> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API VFromD<D> Reverse8(D d, const VFromD<D> v) {
-  const RebindToSigned<decltype(d)> di;
-  alignas(64) static constexpr int16_t kReverse8[32] = {
-      7,  6,  5,  4,  3,  2,  1,  0,  15, 14, 13, 12, 11, 10, 9,  8,
-      23, 22, 21, 20, 19, 18, 17, 16, 31, 30, 29, 28, 27, 26, 25, 24};
-  const Vec512<int16_t> idx = Load(di, kReverse8);
-  return BitCast(d, Vec512<int16_t>{
-                        _mm512_permutexvar_epi16(idx.raw, BitCast(di, v).raw)});
+  const Repartition<uint8_t, decltype(d)> du8;
+  const auto idx = Dup128VecFromValues(du8, 14, 15, 12, 13, 10, 11, 8, 9, 6, 7,
+                                       4, 5, 2, 3, 0, 1);
+  return BitCast(d, TableLookupBytes(BitCast(du8, v), idx));
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_T_SIZE_D(D, 4)>
@@ -7310,44 +7304,24 @@ HWY_API VFromD<D> PromoteInRangeTo(D /* tag */, VFromD<Rebind<float, D>> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_U16_D(D)>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<int32_t> v) {
-  const Full512<uint64_t> du64;
-  const Vec512<uint16_t> u16{_mm512_packus_epi32(v.raw, v.raw)};
-
-  // Compress even u64 lanes into 256 bit.
-  alignas(64) static constexpr uint64_t kLanes[8] = {0, 2, 4, 6, 0, 2, 4, 6};
-  const auto idx64 = Load(du64, kLanes);
-  const Vec512<uint16_t> even{_mm512_permutexvar_epi64(idx64.raw, u16.raw)};
-  return LowerHalf(even);
+  return VFromD<D>{
+      _mm512_cvtusepi32_epi16(_mm512_max_epi32(v.raw, _mm512_setzero_si512()))};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_U16_D(D)>
-HWY_API VFromD<D> DemoteTo(D dn, Vec512<uint32_t> v) {
-  const DFromV<decltype(v)> d;
-  const RebindToSigned<decltype(d)> di;
-  return DemoteTo(dn, BitCast(di, Min(v, Set(d, 0x7FFFFFFFu))));
+HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<uint32_t> v) {
+  return VFromD<D>{_mm512_cvtusepi32_epi16(v.raw)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_I16_D(D)>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<int32_t> v) {
-  const Full512<uint64_t> du64;
-  const Vec512<int16_t> i16{_mm512_packs_epi32(v.raw, v.raw)};
-
-  // Compress even u64 lanes into 256 bit.
-  alignas(64) static constexpr uint64_t kLanes[8] = {0, 2, 4, 6, 0, 2, 4, 6};
-  const auto idx64 = Load(du64, kLanes);
-  const Vec512<int16_t> even{_mm512_permutexvar_epi64(idx64.raw, i16.raw)};
-  return LowerHalf(even);
+  return VFromD<D>{_mm512_cvtsepi32_epi16(v.raw)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U8_D(D)>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<int32_t> v) {
-  const Full512<uint32_t> du32;
-  const Vec512<int16_t> i16{_mm512_packs_epi32(v.raw, v.raw)};
-  const Vec512<uint8_t> u8{_mm512_packus_epi16(i16.raw, i16.raw)};
-
-  const VFromD<decltype(du32)> idx32 = Dup128VecFromValues(du32, 0, 4, 8, 12);
-  const Vec512<uint8_t> fixed{_mm512_permutexvar_epi32(idx32.raw, u8.raw)};
-  return LowerHalf(LowerHalf(fixed));
+  return VFromD<D>{
+      _mm512_cvtusepi32_epi8(_mm512_max_epi32(v.raw, _mm512_setzero_si512()))};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U8_D(D)>
@@ -7357,44 +7331,23 @@ HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<uint32_t> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_U8_D(D)>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<int16_t> v) {
-  const Full512<uint64_t> du64;
-  const Vec512<uint8_t> u8{_mm512_packus_epi16(v.raw, v.raw)};
-
-  // Compress even u64 lanes into 256 bit.
-  alignas(64) static constexpr uint64_t kLanes[8] = {0, 2, 4, 6, 0, 2, 4, 6};
-  const auto idx64 = Load(du64, kLanes);
-  const Vec512<uint8_t> even{_mm512_permutexvar_epi64(idx64.raw, u8.raw)};
-  return LowerHalf(even);
+  return VFromD<D>{
+      _mm512_cvtusepi16_epi8(_mm512_max_epi16(v.raw, _mm512_setzero_si512()))};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_U8_D(D)>
-HWY_API VFromD<D> DemoteTo(D dn, Vec512<uint16_t> v) {
-  const DFromV<decltype(v)> d;
-  const RebindToSigned<decltype(d)> di;
-  return DemoteTo(dn, BitCast(di, Min(v, Set(d, 0x7FFFu))));
+HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<uint16_t> v) {
+  return VFromD<D>{_mm512_cvtusepi16_epi8(v.raw)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_I8_D(D)>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<int32_t> v) {
-  const Full512<uint32_t> du32;
-  const Vec512<int16_t> i16{_mm512_packs_epi32(v.raw, v.raw)};
-  const Vec512<int8_t> i8{_mm512_packs_epi16(i16.raw, i16.raw)};
-
-  const VFromD<decltype(du32)> idx32 = Dup128VecFromValues(du32, 0, 4, 8, 12);
-  const Vec512<int8_t> fixed{_mm512_permutexvar_epi32(idx32.raw, i8.raw)};
-  return LowerHalf(LowerHalf(fixed));
+  return VFromD<D>{_mm512_cvtsepi32_epi8(v.raw)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_I8_D(D)>
 HWY_API VFromD<D> DemoteTo(D /* tag */, Vec512<int16_t> v) {
-  const Full512<uint64_t> du64;
-  const Vec512<int8_t> u8{_mm512_packs_epi16(v.raw, v.raw)};
-
-  // Compress even u64 lanes into 256 bit.
-  alignas(64) static constexpr uint64_t kLanes[8] = {0, 2, 4, 6, 0, 2, 4, 6};
-  const auto idx64 = Load(du64, kLanes);
-  const Vec512<int8_t> even{_mm512_permutexvar_epi64(idx64.raw, u8.raw)};
-  return LowerHalf(even);
+  return VFromD<D>{_mm512_cvtsepi16_epi8(v.raw)};
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_I32_D(D)>
@@ -9028,14 +8981,9 @@ template <class D, HWY_IF_V_SIZE_D(D, 64)>
 HWY_API void StoreTransposedBlocks2(const VFromD<D> i, const VFromD<D> j, D d,
                                     TFromD<D>* HWY_RESTRICT unaligned) {
   HWY_LANES_CONSTEXPR size_t N = Lanes(d);
-  const auto j1_j0_i1_i0 = detail::Shuffle128<_MM_PERM_BABA>(i, j);
-  const auto j3_j2_i3_i2 = detail::Shuffle128<_MM_PERM_DCDC>(i, j);
-  const auto j1_i1_j0_i0 =
-      detail::Shuffle128<_MM_PERM_DBCA>(j1_j0_i1_i0, j1_j0_i1_i0);
-  const auto j3_i3_j2_i2 =
-      detail::Shuffle128<_MM_PERM_DBCA>(j3_j2_i3_i2, j3_j2_i3_i2);
-  StoreU(j1_i1_j0_i0, d, unaligned + 0 * N);
-  StoreU(j3_i3_j2_i2, d, unaligned + 1 * N);
+  const Full512<TFromD<D>> df;
+  StoreU(InterleaveLowerBlocks(df, i, j), d, unaligned + 0 * N);
+  StoreU(InterleaveUpperBlocks(df, i, j), d, unaligned + 1 * N);
 }
 
 // Input (128-bit blocks):
@@ -9341,21 +9289,40 @@ HWY_INLINE VFromD<D> ReduceAcrossBlocks(D d, Func f, VFromD<D> v) {
 
 }  // namespace detail
 
-// ------------------------------ MinOfLanes/MaxOfLanes (u8, i8)
+// ------------------------------ MinOfLanes/MaxOfLanes (u8, i8, u16, i16)
 
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI8_D(D)>
-HWY_API VFromD<D> MinOfLanes(D d, VFromD<D> v) {
-  const Half<decltype(d)> dh;
-  const VFromD<decltype(dh)> min =
-      MinOfLanes(dh, Min(LowerHalf(dh, v), UpperHalf(dh, v)));
-  return Combine(d, min, min);
+HWY_API VFromD<D> MinOfLanes(D /* d */, VFromD<D> v) {
+  const Half<D> d256;
+  const Half<decltype(d256)> d128;
+  const auto m256 = Min(LowerHalf(d256, v), UpperHalf(d256, v));
+  const auto m128 = MinOfLanes(d128, Min(LowerHalf(d128, m256), UpperHalf(d128, m256)));
+  return VFromD<D>{_mm512_broadcastb_epi8(m128.raw)};
 }
 template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI8_D(D)>
-HWY_API VFromD<D> MaxOfLanes(D d, VFromD<D> v) {
-  const Half<decltype(d)> dh;
-  const VFromD<decltype(dh)> max =
-      MaxOfLanes(dh, Max(LowerHalf(dh, v), UpperHalf(dh, v)));
-  return Combine(d, max, max);
+HWY_API VFromD<D> MaxOfLanes(D /* d */, VFromD<D> v) {
+  const Half<D> d256;
+  const Half<decltype(d256)> d128;
+  const auto m256 = Max(LowerHalf(d256, v), UpperHalf(d256, v));
+  const auto m128 = MaxOfLanes(d128, Max(LowerHalf(d128, m256), UpperHalf(d128, m256)));
+  return VFromD<D>{_mm512_broadcastb_epi8(m128.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI16_D(D)>
+HWY_API VFromD<D> MinOfLanes(D /* d */, VFromD<D> v) {
+  const Half<D> d256;
+  const Half<decltype(d256)> d128;
+  const auto m256 = Min(LowerHalf(d256, v), UpperHalf(d256, v));
+  const auto m128 = MinOfLanes(d128, Min(LowerHalf(d128, m256), UpperHalf(d128, m256)));
+  return VFromD<D>{_mm512_broadcastw_epi16(m128.raw)};
+}
+template <class D, HWY_IF_V_SIZE_D(D, 64), HWY_IF_UI16_D(D)>
+HWY_API VFromD<D> MaxOfLanes(D /* d */, VFromD<D> v) {
+  const Half<D> d256;
+  const Half<decltype(d256)> d128;
+  const auto m256 = Max(LowerHalf(d256, v), UpperHalf(d256, v));
+  const auto m128 = MaxOfLanes(d128, Max(LowerHalf(d128, m256), UpperHalf(d128, m256)));
+  return VFromD<D>{_mm512_broadcastw_epi16(m128.raw)};
 }
 
 // ------------------------------ BitShuffle
