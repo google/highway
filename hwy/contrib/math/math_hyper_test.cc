@@ -54,10 +54,12 @@ constexpr uint64_t ACosh32ULP() {
 float SinhRefDouble(float x) {
   return static_cast<float>(std::sinh(static_cast<double>(x)));
 }
+double SinhRefDouble(double x) { return std::sinh(x); }
 
 float CoshRefDouble(float x) {
   return static_cast<float>(std::cosh(static_cast<double>(x)));
 }
+double CoshRefDouble(double x) { return std::cosh(x); }
 
 // clang-format off
 DEFINE_MATH_TEST(Acosh,
