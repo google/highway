@@ -103,9 +103,23 @@
 #define HWY_INLINE inline HWY_INLINE_ATTR
 #define HWY_NOINLINE __attribute__((noinline))
 #define HWY_FLATTEN __attribute__((flatten))
-// Clang currently only supports this on x86 and Arm, but more are expected.
+// Clang currently only supports this on x86-64 and AArch64, but more are
+// expected. Annotated functions should be `static` (or in an anonymous
+// namespace in C++): on ELF targets without `-z now`, lazy PLT resolution
+// (`_dl_runtime_resolve`) only saves standard ABI registers and clobbers
+// registers that `preserve_most` treats as callee-saved (x9..x15 on AArch64;
+// r10 on x86-64) on the first call, and mismatched compilers across TUs also
+// silently disagree on the calling convention without changing mangling. On
+// ELF, emit hidden visibility when supported (skipping GCC, which warns
+// -Wattributes on `static` functions) so `inline` helpers and intra-DSO calls
+// stay DSO-local and bypass the PLT; do not combine with HWY_DLLEXPORT.
 #if HWY_HAS_ATTRIBUTE(preserve_most) && (HWY_ARCH_X86_64 || HWY_ARCH_ARM_A64)
+#if defined(__ELF__) && HWY_HAS_ATTRIBUTE(visibility) && \
+    !HWY_COMPILER_GCC_ACTUAL
+#define HWY_PRESERVE_MOST __attribute__((preserve_most, visibility("hidden")))
+#else
 #define HWY_PRESERVE_MOST __attribute__((preserve_most))
+#endif
 #else
 #define HWY_PRESERVE_MOST
 #endif

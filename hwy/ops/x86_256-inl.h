@@ -6424,6 +6424,34 @@ HWY_API VFromD<D> Slide1DownOr(TFromD<D> no, D d, VFromD<D> v) {
   return CombineSlideDownLanes<1>(d, Set(d, no), v);
 }
 
+#else  // AVX2
+
+// AVX2 lacks 256-bit vpinsrb/vpinsrw and 8/16-bit immediate blends, so
+// InsertLane(Slide1Up(d, v), 0, no) appends extra blend ops after Slide1Up's
+// vinserti128 + vpalignr (and on GCC emits broadcast + mask load + blendv).
+// Inserting `no` into the top lane of the 128-bit lower input beforehand folds
+// it into the same vinserti128 + vpalignr, independent of `v`. 32/64-bit lanes
+// stay on InsertLane(Slide1Up(...)) where Clang already emits vpermd/vpermq +
+// immediate blend with fewer shuffle-port uops.
+template <typename D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_LE_D(D, 2)>
+HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> v) {
+  const Half<D> dh;
+  constexpr size_t kBytes = sizeof(TFromD<D>);
+  const auto lo_in = detail::InsertLaneImpl<(16 / kBytes) - 1>(Zero(dh), no);
+  return CombineShiftRightBytes<static_cast<int>(16 - kBytes)>(
+      d, v, Combine(d, LowerHalf(dh, v), lo_in));
+}
+
+template <typename D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_GT_D(D, 2)>
+HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> v) {
+  return InsertLane(Slide1Up(d, v), 0, no);
+}
+
+template <typename D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_API VFromD<D> Slide1DownOr(TFromD<D> no, D d, VFromD<D> v) {
+  return InsertLane(Slide1Down(d, v), HWY_MAX_LANES_D(D) - 1, no);
+}
+
 #endif  // HWY_TARGET <= HWY_AVX3
 
 // ------------------------------ ExtractLane (Store, SlideDownLanes)

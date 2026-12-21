@@ -10194,12 +10194,6 @@ HWY_API VFromD<D> SlideUpLanes(D d, VFromD<D> v, size_t amt) {
 #define HWY_NATIVE_SLIDE_DOWN_LANES_OR
 #endif
 
-#ifdef HWY_NATIVE_SLIDE1_UP_DOWN_OR
-#undef HWY_NATIVE_SLIDE1_UP_DOWN_OR
-#else
-#define HWY_NATIVE_SLIDE1_UP_DOWN_OR
-#endif
-
 namespace detail {
 
 template <size_t kLanes, class D, HWY_IF_V_SIZE_LE_D(D, 16),
@@ -10403,6 +10397,16 @@ HWY_API VFromD<D> SlideDownLanesOr(VFromD<D> hi, D d, VFromD<D> lo,
       ResizeBitCast(d, TableLookupBytes(ResizeBitCast(du8, lo), idx)), hi);
 }
 
+#endif  // HWY_TARGET <= HWY_AVX3
+
+#if HWY_TARGET <= HWY_AVX2
+
+#ifdef HWY_NATIVE_SLIDE1_UP_DOWN_OR
+#undef HWY_NATIVE_SLIDE1_UP_DOWN_OR
+#else
+#define HWY_NATIVE_SLIDE1_UP_DOWN_OR
+#endif
+
 template <class D, HWY_IF_LANES_D(D, 1)>
 HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> /*v*/) {
   return Set(d, no);
@@ -10412,6 +10416,8 @@ template <class D, HWY_IF_LANES_D(D, 1)>
 HWY_API VFromD<D> Slide1DownOr(TFromD<D> no, D d, VFromD<D> /*v*/) {
   return Set(d, no);
 }
+
+#if HWY_TARGET <= HWY_AVX3
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_GT_D(D, 1)>
 HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> v) {
@@ -10430,7 +10436,23 @@ HWY_API VFromD<D> Slide1DownOr(TFromD<D> no, D d, VFromD<D> v) {
   return detail::SlideDownLanesOrConst<1>(Set(d, no), d, v);
 }
 
+#else  // AVX2
+
+// Keep the shift + 128-bit insert path on AVX2: it compiles to 2 instructions
+// (e.g. vpslldq + vpinsrw) vs 3 for Set + vpalignr.
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_GT_D(D, 1)>
+HWY_API VFromD<D> Slide1UpOr(TFromD<D> no, D d, VFromD<D> v) {
+  return InsertLane(ShiftLeftLanes<1>(d, v), 0, no);
+}
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16), HWY_IF_LANES_GT_D(D, 1)>
+HWY_API VFromD<D> Slide1DownOr(TFromD<D> no, D d, VFromD<D> v) {
+  return InsertLane(ShiftRightLanes<1>(d, v), HWY_MAX_LANES_D(D) - 1, no);
+}
+
 #endif  // HWY_TARGET <= HWY_AVX3
+
+#endif  // HWY_TARGET <= HWY_AVX2
 
 // ================================================== MEMORY (4)
 
