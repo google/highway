@@ -10234,8 +10234,22 @@ static HWY_INLINE HWY_MAYBE_UNUSED V Lzcnt32ForU8OrU16OrU32(V v) {
 
 }  // namespace detail
 
-template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
-          HWY_IF_T_SIZE_ONE_OF_V(V, (1 << 1) | (1 << 2))>
+template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V), HWY_IF_T_SIZE_V(V, 1)>
+HWY_API V LeadingZeroCount(V v) {
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  const FixedTag<uint8_t, HWY_MAX(HWY_MAX_LANES_D(decltype(du)), 16)> d_tbl;
+  const auto kHi = Dup128VecFromValues(d_tbl, 8, 3, 2, 2, 1, 1, 1, 1, 0, 0, 0,
+                                       0, 0, 0, 0, 0);
+  const auto kLo = Dup128VecFromValues(d_tbl, 8, 7, 6, 6, 5, 5, 5, 5, 4, 4, 4,
+                                       4, 4, 4, 4, 4);
+  const auto vu = BitCast(du, v);
+  const auto lo = TableLookupBytes(kLo, And(vu, Set(du, uint8_t{0x0F})));
+  const auto hi = TableLookupBytes(kHi, ShiftRight<4>(vu));
+  return BitCast(d, Min(lo, hi));
+}
+
+template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V), HWY_IF_T_SIZE_V(V, 2)>
 HWY_API V LeadingZeroCount(V v) {
   const DFromV<decltype(v)> d;
   const RebindToUnsigned<decltype(d)> du;
@@ -10247,8 +10261,14 @@ HWY_API V LeadingZeroCount(V v) {
                         Set(du, TU{kNumOfBitsInT})));
 }
 
-template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
-          HWY_IF_T_SIZE_ONE_OF_V(V, (1 << 1) | (1 << 2))>
+template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V), HWY_IF_T_SIZE_V(V, 1)>
+HWY_API V HighestSetBitIndex(V v) {
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  return BitCast(d, Set(du, uint8_t{7}) - LeadingZeroCount(BitCast(du, v)));
+}
+
+template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V), HWY_IF_T_SIZE_V(V, 2)>
 HWY_API V HighestSetBitIndex(V v) {
   const DFromV<decltype(v)> d;
   const RebindToUnsigned<decltype(d)> du;
@@ -10268,14 +10288,22 @@ HWY_API V HighestSetBitIndex(V v) {
 template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V)>
 HWY_API V TrailingZeroCount(V v) {
   const DFromV<decltype(v)> d;
+#if HWY_TARGET <= HWY_AVX3_DL
+  // AVX-512 BITALG + VPOPCNTDQ: 3 instructions (vpsub + vpandn + vpopcnt*)
+  // across all 8/16/32/64-bit integer lanes.
+  const RebindToUnsigned<decltype(d)> du;
+  using TU = TFromD<decltype(du)>;
+  const auto vu = BitCast(du, v);
+  return BitCast(d, PopulationCount(AndNot(vu, Sub(vu, Set(du, TU{1})))));
+#else
   const RebindToSigned<decltype(d)> di;
   using T = TFromD<decltype(d)>;
-
   const auto vi = BitCast(di, v);
   const auto lowest_bit = BitCast(d, And(vi, Neg(vi)));
   constexpr T kNumOfBitsInT{sizeof(T) * 8};
   const auto bit_idx = HighestSetBitIndex(lowest_bit);
   return IfThenElse(MaskFromVec(bit_idx), Set(d, kNumOfBitsInT), bit_idx);
+#endif
 }
 #endif  // HWY_TARGET <= HWY_AVX3
 
