@@ -43,14 +43,21 @@ namespace HWY_NAMESPACE {
 namespace {
 
 template <typename T>
+T ErfRefDouble(T x) {
+  return static_cast<T>(std::erf(static_cast<double>(x)));
+}
+
+template <typename T>
 T TgammaRefDouble(T x) {
   return static_cast<T>(std::tgamma(static_cast<double>(x)));
 }
 
 // clang-format off
+// Use double-precision reference for f32 Erf so platform erff implementations
+// with 1-ULP error do not cause false failures against the 1-ULP bound.
 DEFINE_MATH_TEST(Erf,
-  std::erf,   CallErf,   -FLT_MAX,   +FLT_MAX,    4,
-  std::erf,   CallErf,   -DBL_MAX,   +DBL_MAX,    4)
+  ErfRefDouble, CallErf, -FLT_MAX,   +FLT_MAX,    1,
+  std::erf,     CallErf, -DBL_MAX,   +DBL_MAX,    4)
 DEFINE_MATH_TEST(Exp,
   std::exp,   CallExp,   -FLT_MAX,   +104.0f,     1,
   std::exp,   CallExp,   -DBL_MAX,   +104.0,      1)
