@@ -2028,73 +2028,73 @@ HWY_API Vec64<int64_t> SumsOf8(const Vec64<int8_t> v) {
 namespace detail {
 
 template <class V, HWY_IF_V_SIZE_LE_V(V, 8)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::SignedTag, hwy::SizeTag<1> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddl_s8(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_V(V, 16)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::SignedTag, hwy::SizeTag<1> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddlq_s8(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_LE_V(V, 8)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::UnsignedTag, hwy::SizeTag<1> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddl_u8(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_V(V, 16)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::UnsignedTag, hwy::SizeTag<1> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddlq_u8(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_LE_V(V, 8)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::SignedTag, hwy::SizeTag<2> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddl_s16(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_V(V, 16)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::SignedTag, hwy::SizeTag<2> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddlq_s16(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_LE_V(V, 8)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::UnsignedTag, hwy::SizeTag<2> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddl_u16(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_V(V, 16)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::UnsignedTag, hwy::SizeTag<2> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddlq_u16(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_LE_V(V, 8)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::SignedTag, hwy::SizeTag<4> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddl_s32(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_V(V, 16)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::SignedTag, hwy::SizeTag<4> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddlq_s32(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_LE_V(V, 8)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::UnsignedTag, hwy::SizeTag<4> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddl_u32(v.raw));
 }
 
 template <class V, HWY_IF_V_SIZE_V(V, 16)>
-HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2(
+HWY_INLINE VFromD<RepartitionToWide<DFromV<V>>> SumsOf2Impl(
     hwy::UnsignedTag, hwy::SizeTag<4> /*lane_size_tag*/, V v) {
   return VFromD<RepartitionToWide<DFromV<V>>>(vpaddlq_u32(v.raw));
 }
