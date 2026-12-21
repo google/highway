@@ -6681,6 +6681,16 @@ HWY_API V AbsDiff(const V a, const V b) {
 // input was already an integer (because mantissa >> exponent is zero).
 
 namespace detail {
+#define HWY_RVV_NEAREST_RNE(BASE, CHAR, SEW, SEWD, SEWH, LMUL, LMULD, LMULH, \
+                            SHIFT, MLEN, NAME, OP)                           \
+  HWY_API HWY_RVV_V(int, SEW, LMUL) NearestIntRNE(                          \
+      HWY_RVV_V(BASE, SEW, LMUL) v) {                                       \
+    return __riscv_vfcvt_x_f_v_i##SEW##LMUL##_rm(                            \
+        v, __RISCV_FRM_RNE, HWY_RVV_AVL(SEW, SHIFT));                         \
+  }
+HWY_RVV_FOREACH_F(HWY_RVV_NEAREST_RNE, _, _, _ALL)
+#undef HWY_RVV_NEAREST_RNE
+
 enum RoundingModes { kNear, kTrunc, kDown, kUp };
 
 template <class V>
@@ -6694,7 +6704,7 @@ template <class V>
 HWY_API V Round(const V v) {
   const DFromV<V> df;
 
-  const auto integer = NearestInt(v);  // round using current mode
+  const auto integer = detail::NearestIntRNE(v);
   const auto int_f = ConvertTo(df, integer);
 
   return IfThenElse(detail::UseInt(v), CopySign(int_f, v), v);
