@@ -1652,7 +1652,8 @@ HWY_API bool AllFalse(D d, svbool_t m) {
 // ------------------------------ AllTrue
 template <class D>
 HWY_API bool AllTrue(D d, svbool_t m) {
-  return CountTrue(d, m) == Lanes(d);
+  const svbool_t active = detail::MakeMask(d);
+  return !svptest_any(active, svnot_b_z(active, m));
 }
 
 // ------------------------------ FindFirstTrue
@@ -7279,7 +7280,34 @@ HWY_API V MulComplexConj(V a, V b) {
   return MulComplexConjAdd(a, b, Zero(DFromV<V>()));
 }
 
-// TODO SVE2 does have intrinsics for integers but not masked variants
+#if HWY_SVE_HAVE_2
+#define HWY_SVE2_INT_CPLX_OP(BASE, CHAR, BITS, HALF, NAME, OP)          \
+  HWY_API HWY_SVE_V(BASE, BITS)                                         \
+      MulComplexAdd(HWY_SVE_V(BASE, BITS) a, HWY_SVE_V(BASE, BITS) b,   \
+                    HWY_SVE_V(BASE, BITS) c) {                          \
+    return sv##OP##_##CHAR##BITS(sv##OP##_##CHAR##BITS(c, a, b, 0), a,  \
+                                 b, 90);                                \
+  }                                                                     \
+  HWY_API HWY_SVE_V(BASE, BITS)                                         \
+      MulComplexConjAdd(HWY_SVE_V(BASE, BITS) a,                        \
+                        HWY_SVE_V(BASE, BITS) b,                        \
+                        HWY_SVE_V(BASE, BITS) c) {                      \
+    return sv##OP##_##CHAR##BITS(sv##OP##_##CHAR##BITS(c, b, a, 0), b,  \
+                                 a, 270);                               \
+  }
+HWY_SVE_FOREACH_UI(HWY_SVE2_INT_CPLX_OP, ignored, cmla)
+#undef HWY_SVE2_INT_CPLX_OP
+
+template <class V, HWY_IF_NOT_FLOAT_V(V)>
+HWY_API V MulComplex(V a, V b) {
+  return MulComplexAdd(a, b, Zero(DFromV<V>()));
+}
+
+template <class V, HWY_IF_NOT_FLOAT_V(V)>
+HWY_API V MulComplexConj(V a, V b) {
+  return MulComplexConjAdd(a, b, Zero(DFromV<V>()));
+}
+#else
 template <class V, HWY_IF_NOT_FLOAT_V(V)>
 HWY_API V MulComplex(V a, V b) {
   // a = u + iv, b = x + iy
@@ -7311,6 +7339,7 @@ template <class V, HWY_IF_NOT_FLOAT_V(V)>
 HWY_API V MulComplexConjAdd(V a, V b, V c) {
   return Add(MulComplexConj(a, b), c);
 }
+#endif  // HWY_SVE_HAVE_2
 
 template <class V, class M, HWY_IF_NOT_FLOAT_V(V)>
 HWY_API V MaskedMulComplexConjAdd(M mask, V a, V b, V c) {

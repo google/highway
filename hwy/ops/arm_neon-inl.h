@@ -8133,6 +8133,58 @@ HWY_API VFromD<DI32> SumOfMulQuadAccumulate(
 
 #endif  // __ARM_FEATURE_MATMUL_INT8
 
+#if HWY_ARCH_ARM_A64
+#ifdef HWY_NATIVE_I16_I16_SUMOFMULQUADACCUMULATE
+#undef HWY_NATIVE_I16_I16_SUMOFMULQUADACCUMULATE
+#else
+#define HWY_NATIVE_I16_I16_SUMOFMULQUADACCUMULATE
+#endif
+
+template <class DI64, HWY_IF_I64_D(DI64), HWY_IF_V_SIZE_D(DI64, 8)>
+HWY_API VFromD<DI64> SumOfMulQuadAccumulate(
+    DI64 /*di64*/, VFromD<Repartition<int16_t, DI64>> a,
+    VFromD<Repartition<int16_t, DI64>> b, VFromD<DI64> sum) {
+  const int64x2_t p = vpaddlq_s32(vmull_s16(a.raw, b.raw));
+  return VFromD<DI64>(
+      vadd_s64(sum.raw, vadd_s64(vget_low_s64(p), vget_high_s64(p))));
+}
+
+template <class DI64, HWY_IF_I64_D(DI64), HWY_IF_V_SIZE_D(DI64, 16)>
+HWY_API VFromD<DI64> SumOfMulQuadAccumulate(
+    DI64 /*di64*/, VFromD<Repartition<int16_t, DI64>> a,
+    VFromD<Repartition<int16_t, DI64>> b, VFromD<DI64> sum) {
+  const int32x4_t lo = vmull_s16(vget_low_s16(a.raw), vget_low_s16(b.raw));
+  const int32x4_t hi = vmull_high_s16(a.raw, b.raw);
+  return VFromD<DI64>(
+      vaddq_s64(sum.raw, vpaddq_s64(vpaddlq_s32(lo), vpaddlq_s32(hi))));
+}
+
+#ifdef HWY_NATIVE_U16_U16_SUMOFMULQUADACCUMULATE
+#undef HWY_NATIVE_U16_U16_SUMOFMULQUADACCUMULATE
+#else
+#define HWY_NATIVE_U16_U16_SUMOFMULQUADACCUMULATE
+#endif
+
+template <class DU64, HWY_IF_U64_D(DU64), HWY_IF_V_SIZE_D(DU64, 8)>
+HWY_API VFromD<DU64> SumOfMulQuadAccumulate(
+    DU64 /*du64*/, VFromD<Repartition<uint16_t, DU64>> a,
+    VFromD<Repartition<uint16_t, DU64>> b, VFromD<DU64> sum) {
+  const uint64x2_t p = vpaddlq_u32(vmull_u16(a.raw, b.raw));
+  return VFromD<DU64>(
+      vadd_u64(sum.raw, vadd_u64(vget_low_u64(p), vget_high_u64(p))));
+}
+
+template <class DU64, HWY_IF_U64_D(DU64), HWY_IF_V_SIZE_D(DU64, 16)>
+HWY_API VFromD<DU64> SumOfMulQuadAccumulate(
+    DU64 /*du64*/, VFromD<Repartition<uint16_t, DU64>> a,
+    VFromD<Repartition<uint16_t, DU64>> b, VFromD<DU64> sum) {
+  const uint32x4_t lo = vmull_u16(vget_low_u16(a.raw), vget_low_u16(b.raw));
+  const uint32x4_t hi = vmull_high_u16(a.raw, b.raw);
+  return VFromD<DU64>(
+      vaddq_u64(sum.raw, vpaddq_u64(vpaddlq_u32(lo), vpaddlq_u32(hi))));
+}
+#endif  // HWY_ARCH_ARM_A64
+
 // ------------------------------ WidenMulPairwiseAdd
 
 #if HWY_NEON_HAVE_F32_TO_BF16C
@@ -9520,14 +9572,30 @@ HWY_API TFromD<D> ReduceMaxOrNaN(D d, VFromD<D> v) {
 }
 
 #if HWY_HAVE_FLOAT16
-// There is no vminv for two-lane f16, so check for NaN in all f16.
-template <class D, HWY_IF_F16_D(D)>
+// vminv/vmaxv natively propagate NaN for 4/8-lane f16; 2-lane uses vmin/vmax.
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_GT_D(D, 2)>
 HWY_API TFromD<D> ReduceMinOrNaN(D d, VFromD<D> v) {
-  return AllFalse(d, IsNaN(v)) ? ReduceMin(d, v) : ScalarNaN<TFromD<D>>();
+  return ReduceMin(d, v);
 }
-template <class D, HWY_IF_F16_D(D)>
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_GT_D(D, 2)>
 HWY_API TFromD<D> ReduceMaxOrNaN(D d, VFromD<D> v) {
-  return AllFalse(d, IsNaN(v)) ? ReduceMax(d, v) : ScalarNaN<TFromD<D>>();
+  return ReduceMax(d, v);
+}
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_D(D, 2)>
+HWY_API TFromD<D> ReduceMinOrNaN(D d, VFromD<D> v) {
+  return GetLane(VFromD<D>(vmin_f16(v.raw, Reverse2(d, v).raw)));
+}
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_D(D, 2)>
+HWY_API TFromD<D> ReduceMaxOrNaN(D d, VFromD<D> v) {
+  return GetLane(VFromD<D>(vmax_f16(v.raw, Reverse2(d, v).raw)));
+}
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_D(D, 1)>
+HWY_API TFromD<D> ReduceMinOrNaN(D /* d */, VFromD<D> v) {
+  return GetLane(v);
+}
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_D(D, 1)>
+HWY_API TFromD<D> ReduceMaxOrNaN(D /* d */, VFromD<D> v) {
+  return GetLane(v);
 }
 #endif  // HWY_HAVE_FLOAT16
 
@@ -11650,21 +11718,28 @@ HWY_INLINE VFromD<D> Max128Upper(D d, VFromD<D> a, VFromD<D> b) {
 HWY_NEON_DEF_FUNCTION_INT_8_16_32(LeadingZeroCount, vclz, _, 1)
 HWY_NEON_DEF_FUNCTION_UINT_8_16_32(LeadingZeroCount, vclz, _, 1)
 
-template <class V, HWY_IF_UI64_D(DFromV<V>)>
+template <class V, HWY_IF_UI64_D(DFromV<V>), HWY_IF_V_SIZE_V(V, 16)>
 HWY_API V LeadingZeroCount(V v) {
   const DFromV<decltype(v)> d;
-  const RebindToUnsigned<decltype(d)> du;
-  const Repartition<uint32_t, decltype(d)> du32;
+  const uint32x4_t v32 = vreinterpretq_u32_u64(
+      BitCast(RebindToUnsigned<decltype(d)>(), v).raw);
+  const uint32x4_t clz32 = vclzq_u32(v32);
+  const uint64x2_t neq0 = vreinterpretq_u64_u32(vtstq_u32(v32, v32));
+  const uint64x2_t clz_m =
+      vbicq_u64(vreinterpretq_u64_u32(clz32), vshrq_n_u64(neq0, 32));
+  return BitCast(d, Vec128<uint64_t>(vpaddlq_u32(vreinterpretq_u32_u64(clz_m))));
+}
 
-  const auto v_k32 = BitCast(du32, Set(du, 32));
-  const auto v_u32_lzcnt = LeadingZeroCount(BitCast(du32, v)) + v_k32;
-  const auto v_u32_lo_lzcnt =
-      And(v_u32_lzcnt, BitCast(du32, Set(du, 0xFFFFFFFFu)));
-  const auto v_u32_hi_lzcnt =
-      BitCast(du32, ShiftRight<32>(BitCast(du, v_u32_lzcnt)));
-
-  return BitCast(
-      d, IfThenElse(v_u32_hi_lzcnt == v_k32, v_u32_lo_lzcnt, v_u32_hi_lzcnt));
+template <class V, HWY_IF_UI64_D(DFromV<V>), HWY_IF_V_SIZE_V(V, 8)>
+HWY_API V LeadingZeroCount(V v) {
+  const DFromV<decltype(v)> d;
+  const uint32x2_t v32 = vreinterpret_u32_u64(
+      BitCast(RebindToUnsigned<decltype(d)>(), v).raw);
+  const uint32x2_t clz32 = vclz_u32(v32);
+  const uint64x1_t neq0 = vreinterpret_u64_u32(vtst_u32(v32, v32));
+  const uint64x1_t clz_m =
+      vbic_u64(vreinterpret_u64_u32(clz32), vshr_n_u64(neq0, 32));
+  return BitCast(d, Vec64<uint64_t>(vpaddl_u32(vreinterpret_u32_u64(clz_m))));
 }
 
 template <class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V)>
@@ -11821,6 +11896,91 @@ HWY_API VFromD<DF32> PerBlock2x2MatMul(
                                     detail::BitCastToRawNeonBF16(b.raw))};
 }
 #endif
+
+#if HWY_ARCH_ARM_A64 && HWY_HAVE_FLOAT64
+// ------------------------------ F64->F16 DemoteTo (FCVTXN round-to-odd)
+#ifdef HWY_NATIVE_DEMOTE_F64_TO_F16
+#undef HWY_NATIVE_DEMOTE_F64_TO_F16
+#else
+#define HWY_NATIVE_DEMOTE_F64_TO_F16
+#endif
+
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_D(D, 2)>
+HWY_API VFromD<D> DemoteTo(D df16, Vec128<double> v) {
+  return DemoteTo(df16, Vec64<float>(vcvtx_f32_f64(v.raw)));
+}
+
+template <class D, HWY_IF_F16_D(D), HWY_IF_LANES_D(D, 1)>
+HWY_API VFromD<D> DemoteTo(D df16, Vec64<double> v) {
+  return DemoteTo(df16, Vec32<float>(vcvtx_f32_f64(vcombine_f64(v.raw, v.raw))));
+}
+#endif  // HWY_ARCH_ARM_A64 && HWY_HAVE_FLOAT64
+
+#if HWY_ARCH_ARM_A64
+// ------------------------------ PairwiseAdd128 / PairwiseSub128 (ADDP / FADDP)
+#ifdef HWY_NATIVE_PAIRWISE_ADD_128
+#undef HWY_NATIVE_PAIRWISE_ADD_128
+#else
+#define HWY_NATIVE_PAIRWISE_ADD_128
+#endif
+
+template <class D, HWY_IF_U8_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_u8(a.raw, b.raw));
+}
+template <class D, HWY_IF_I8_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_s8(a.raw, b.raw));
+}
+template <class D, HWY_IF_U16_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_u16(a.raw, b.raw));
+}
+template <class D, HWY_IF_I16_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_s16(a.raw, b.raw));
+}
+template <class D, HWY_IF_U32_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_u32(a.raw, b.raw));
+}
+template <class D, HWY_IF_I32_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_s32(a.raw, b.raw));
+}
+template <class D, HWY_IF_U64_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_u64(a.raw, b.raw));
+}
+template <class D, HWY_IF_I64_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_s64(a.raw, b.raw));
+}
+template <class D, HWY_IF_F32_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_f32(a.raw, b.raw));
+}
+template <class D, HWY_IF_F64_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_f64(a.raw, b.raw));
+}
+#if HWY_HAVE_FLOAT16
+template <class D, HWY_IF_F16_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API VFromD<D> PairwiseAdd128(D, VFromD<D> a, VFromD<D> b) {
+  return VFromD<D>(vpaddq_f16(a.raw, b.raw));
+}
+#endif
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 8), HWY_IF_LANES_GT_D(D, 1)>
+HWY_API VFromD<D> PairwiseAdd128(D d, VFromD<D> a, VFromD<D> b) {
+  return Add(ConcatEven(d, b, a), ConcatOdd(d, b, a));
+}
+
+template <class D, HWY_IF_LANES_GT_D(D, 1)>
+HWY_API VFromD<D> PairwiseSub128(D d, VFromD<D> a, VFromD<D> b) {
+  return Sub(ConcatOdd(d, b, a), ConcatEven(d, b, a));
+}
+#endif  // HWY_ARCH_ARM_A64
 
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
