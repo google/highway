@@ -470,39 +470,12 @@ HWY_INLINE V IntDiv(D d, V dividend, const DivisorParamsU<T>& params) {
   }
 #endif
 
-  if constexpr (sizeof(T) <= 2) {
-    if constexpr (D::kPrivateLanes < 2) {
-      return detail::ScalarDivPerLane(d, dividend, params.divisor);
-    } else {
-      using TWide = detail::MultiplierType_T<T>;
-      const Repartition<TWide, D> d_wide;
-
-      const auto lo_wide = PromoteLowerTo(d_wide, dividend);
-      const auto hi_wide = PromoteUpperTo(d_wide, dividend);
-
-      const auto mul_wide = Set(d_wide, static_cast<TWide>(params.multiplier));
-
-      const auto prod_lo = Mul(lo_wide, mul_wide);
-      const auto prod_hi = Mul(hi_wide, mul_wide);
-
-      constexpr int kShift = static_cast<int>(sizeof(T) * 8);
-
-      const V t1 = OrderedDemote2To(d, ShiftRight<kShift>(prod_lo),
-                                    ShiftRight<kShift>(prod_hi));
-
-      const V diff = Sub(dividend, t1);
-      const V shifted = ShiftRight<1>(diff);
-      const V sum = Add(t1, shifted);
-      return detail::ShiftRightUniform(d, sum, params.shift2);
-    }
-  } else {
-    const V multiplier = Set(d, params.multiplier);
-    const V t1 = MulHigh(dividend, multiplier);
-    const V diff = Sub(dividend, t1);
-    const V shifted = ShiftRight<1>(diff);
-    const V sum = Add(t1, shifted);
-    return detail::ShiftRightUniform(d, sum, params.shift2);
-  }
+  const V multiplier = Set(d, static_cast<T>(params.multiplier));
+  const V t1 = MulHigh(dividend, multiplier);
+  const V diff = Sub(dividend, t1);
+  const V shifted = ShiftRight<1>(diff);
+  const V sum = Add(t1, shifted);
+  return detail::ShiftRightUniform(d, sum, params.shift2);
 }
 
 template <class D, class V = Vec<D>, typename T = TFromD<D>, HWY_IF_SIGNED_D(D)>
@@ -535,35 +508,9 @@ HWY_INLINE V IntDiv(D d, V dividend, const DivisorParamsS<T>& params) {
   }
 #endif
 
-  V q0;
-
-  if constexpr (sizeof(T) <= 2) {
-    if constexpr (D::kPrivateLanes < 2) {
-      return detail::ScalarDivPerLane(d, dividend, params.divisor);
-    } else {
-      using TWide = detail::MultiplierType_T<T>;
-      const Repartition<TWide, D> d_wide;
-
-      const auto lo_wide = PromoteLowerTo(d_wide, dividend);
-      const auto hi_wide = PromoteUpperTo(d_wide, dividend);
-
-      const auto mul_wide = Set(d_wide, static_cast<TWide>(params.multiplier));
-
-      const auto prod_lo = Mul(lo_wide, mul_wide);
-      const auto prod_hi = Mul(hi_wide, mul_wide);
-
-      constexpr int kShift = static_cast<int>(sizeof(T) * 8);
-
-      const auto high = OrderedDemote2To(d, ShiftRight<kShift>(prod_lo),
-                                         ShiftRight<kShift>(prod_hi));
-
-      q0 = Add(dividend, high);
-    }
-  } else {
-    const V multiplier = Set(d, params.multiplier);
-    const V mulh = MulHigh(dividend, multiplier);
-    q0 = Add(dividend, mulh);
-  }
+  const V multiplier = Set(d, static_cast<T>(params.multiplier));
+  const V mulh = MulHigh(dividend, multiplier);
+  V q0 = Add(dividend, mulh);
 
   q0 = detail::ShiftRightUniform(d, q0, params.shift);
 

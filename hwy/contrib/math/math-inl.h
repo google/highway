@@ -2981,7 +2981,6 @@ HWY_INLINE V Lgamma(D d, V a) {
   const V kHalf = Set(d, static_cast<T>(0.5));
   const V kOne = Set(d, static_cast<T>(1.0));
   const V kTwo = Set(d, static_cast<T>(2.0));
-  const V kZero = Zero(d);
   const V kPi = Set(d, static_cast<T>(+3.14159265358979323846264));
   const V kLogPi = Set(d, static_cast<T>(+1.1447298858494001741434));
   const V kLowCenter = Set(d, static_cast<T>(0.75));
@@ -3002,13 +3001,16 @@ HWY_INLINE V Lgamma(D d, V a) {
   }
 
   // Shift w into [1, 2) via logGamma(y) = logGamma(y-1) + log(y-1).
+  // Accumulate product of shifted factors and take a single Log(prod) instead
+  // of calling Log inside the loop (1 <= prod < 11! < 4e7, never subnormal).
   V y = w;
-  V acc = kZero;
+  V prod = kOne;
   for (int i = 0; i < LgammaImpl<T>::kReduceSteps; ++i) {
     const M down = Ge(y, kTwo);
     y = MaskedSubOr(y, down, y, kOne);
-    acc = MaskedAddOr(acc, down, acc, impl::Log(d, y));
+    prod = MaskedMulOr(prod, down, prod, y);
   }
+  const V acc = impl::Log<D, V, /*kAllowSubnormals=*/false>(d, prod);
 
   // [1, 2): logGamma = (y-1)*(y-2)*MidPoly(y - 1.5) + acc.
   const V t = Sub(y, kMidCenter);
