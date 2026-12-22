@@ -2729,22 +2729,70 @@ HWY_NOINLINE V CallCosh(const D d, VecArg<V> x) {
  * Highway SIMD version of std::tanh(x).
  *
  * Valid Lane Types: float32, float64
- *        Max Error: ULP = 4
+ *        Max Error: ULP = 2 (float32), 4 (float64)
  *      Valid Range: float32[-FLT_MAX, +FLT_MAX], float64[-DBL_MAX, +DBL_MAX]
  * @return hyperbolic tangent of 'x'
  */
 template <class D, class V, HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
 HWY_INLINE V Tanh(const D d, V x) {
   using T = TFromD<D>;
-  const V kLimit = Set(d, static_cast<T>(18.714973875));
+  constexpr bool kIsF32 = sizeof(T) == 4;
+  // For |x| >= 9.5f (f32) or 20.0 (f64), tanh(x) rounds to +/-1.0. Clamping
+  // keeps 2*|x| bounded so q = round(2*|x|/ln2) fits in a single exponent shift
+  // and expm1(2|x|) = y*2^q + (2^q - 1) is exact at q = 0.
   const V kOne = Set(d, static_cast<T>(+1.0));
   const V kTwo = Set(d, static_cast<T>(+2.0));
+  const V kLimit = Set(d, static_cast<T>(kIsF32 ? 9.5 : 20.0));
 
-  const V sign = And(SignBit(d), x);  // Extract the sign bit
+  const V sign = And(SignBit(d), x);
   const V abs_x = Xor(x, sign);
-  const V y = Expm1(d, Mul(abs_x, kTwo));
-  const V z = IfThenElse(Gt(abs_x, kLimit), kOne, Div(y, Add(y, kTwo)));
-  return Xor(z, sign);  // Reapply the sign bit
+  const V xc = Min(abs_x, kLimit);
+  const V t = Add(xc, xc);
+
+  const V kInvLn2 = Set(d, static_cast<T>(+1.442695040888963407359924681));
+  impl::ExpImpl<T> exp_impl;
+  V qf, pow2q;
+#if defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__) || \
+    defined(_M_FP_FAST)
+  if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
+    qf = Round(Mul(t, kInvLn2));
+    pow2q = MulByFloorPow2(kOne, qf);
+  } else {
+    const Rebind<int32_t, D> di32;
+    const V q_approx = MulAdd(t, kInvLn2, Set(d, static_cast<T>(+0.5)));
+    if constexpr (kIsF32) {
+      const auto qi = ConvertInRangeTo(di32, q_approx);
+      qf = ConvertTo(d, qi);
+      pow2q = exp_impl.Pow2I(d, qi);
+    } else {
+      const auto qi = DemoteInRangeTo(di32, q_approx);
+      qf = PromoteTo(d, qi);
+      pow2q = exp_impl.Pow2I(d, qi);
+    }
+  }
+#else
+  const V kMagic =
+      Set(d, static_cast<T>(kIsF32 ? 12582912.0 : 6755399441055744.0));
+  const V qf_magic = MulAdd(t, kInvLn2, kMagic);
+  qf = Sub(qf_magic, kMagic);
+  if constexpr (HWY_NATIVE_MUL_BY_POW2 && HWY_ARCH_X86) {
+    pow2q = MulByFloorPow2(kOne, qf);
+  } else {
+    const RebindToUnsigned<D> du;
+    using TU = MakeUnsigned<T>;
+    constexpr int kMantissaBits = kIsF32 ? 23 : 52;
+    constexpr TU kBias = static_cast<TU>(kIsF32 ? 127 : 1023);
+    pow2q = BitCast(
+        d, ShiftLeft<kMantissaBits>(Add(BitCast(du, qf_magic), Set(du, kBias))));
+  }
+#endif
+
+  const V r = exp_impl.ExpReduce(d, t, qf);
+  const V y = exp_impl.ExpPoly(d, r);
+  const V em1 = MulAdd(y, pow2q, Sub(pow2q, kOne));
+  V z = Div(em1, Add(em1, kTwo));
+  z = IfThenElse(IsNaN(abs_x), abs_x, z);
+  return Or(z, sign);
 }
 
 template <class D, class V>
