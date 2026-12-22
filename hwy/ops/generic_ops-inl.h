@@ -4940,16 +4940,16 @@ HWY_API V GaloisAffine(V v) {
   const V vL = And(v, Set(d, uint8_t{0xF}));
   const V vU = ShiftRight<4>(v);  // byte shift => upper bits are zero
 
-#if HWY_TARGET == HWY_RVV
-  // On RVV, use TableLookupLanes to avoid unnecessary overhead
+#if HWY_TARGET == HWY_RVV || HWY_TARGET_IS_SVE
+  // On RVV and SVE, use TableLookupLanes to avoid unnecessary overhead
   const V outL =
       ResizeBitCast(d, TableLookupLanes(tblL, ResizeBitCast(d_tbl, vL)));
   const V outU =
       ResizeBitCast(d, TableLookupLanes(tblU, ResizeBitCast(d_tbl, vU)));
-#else   // HWY_TARGET != HWY_RVV
+#else   // !(HWY_TARGET == HWY_RVV || HWY_TARGET_IS_SVE)
   const V outL = TableLookupBytes(tblL, vL);
   const V outU = TableLookupBytes(tblU, vU);
-#endif  // HWY_TARGET == HWY_RVV
+#endif  // HWY_TARGET == HWY_RVV || HWY_TARGET_IS_SVE
 
   return Xor(outL, outU);
 #endif  // HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_SSE2
