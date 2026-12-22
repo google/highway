@@ -2682,13 +2682,11 @@ HWY_INLINE V SinhCoshFloatImpl(const D d, V x) {
   const V kLn2Part0 = Set(d, -0.693145751953125f);
   const V kLn2Part1 = Set(d, -1.428606765330187045e-6f);
   const V kOne = Set(d, 1.0f);
-  const V kMaxX = Set(d, 104.0f);
   const V kOverflow = Set(d, 89.415985f);
   const V kInf = Inf(d);
 
-  const V sign = And(SignBit(d), x);
-  const V abs_x = Xor(x, sign);
-  const V t = Min(abs_x, kMaxX);
+  const V abs_x = Abs(x);
+  const V t = Min(abs_x, kOverflow);
 
   // Argument reduction: t = q * ln(2) + r with |r| <= ln(2)/2.
   // Guard magic-number rounding against associative/fast-math transforms.
@@ -2712,7 +2710,7 @@ HWY_INLINE V SinhCoshFloatImpl(const D d, V x) {
   //   sinh(r): degree-5 odd  (max rel err 1.31e-08)
   const V r2 = Mul(r, r);
   V e_poly = MulAdd(r2, Set(d, 1.394601706e-03f), Set(d, 4.166627060e-02f));
-  e_poly = MulAdd(r2, e_poly, Set(d, 5.000000078e-01f));
+  e_poly = MulAdd(r2, e_poly, Set(d, 0.5f));
   const V ev = MulAdd(r2, e_poly, kOne);
 
   const V o_poly =
@@ -2720,19 +2718,18 @@ HWY_INLINE V SinhCoshFloatImpl(const D d, V x) {
   const V od = MulAdd(Mul(r2, r), o_poly, r);
 
   // Cap p_scale exponent at q = 127 so 2^(q-1) remains finite up to q = 129.
-  const VI nq = Neg(q);
   const VI v127 = Set(di, 127);
   const VI v126 = Set(di, 126);
-  const V m_raw = BitCast(d, ShiftLeft<23>(Max(Add(nq, v126), Zero(di))));
-  const V m_scale = IfThenElseZero(Lt(qf, Set(d, 24.0f)), m_raw);
-  const V p_scale = BitCast(d, ShiftLeft<23>(Add(Min(q, v127), v126)));
+  const VI q_clamped = Min(q, v127);
+  const V m_scale = BitCast(d, ShiftLeft<23>(Max(Sub(v126, q), Zero(di))));
+  const V p_scale = BitCast(d, ShiftLeft<23>(Add(q_clamped, v126)));
   const V s_q = Sub(p_scale, m_scale);
   const V c_q = Add(p_scale, m_scale);
 
   V res = kIsCosh ? MulAdd(c_q, ev, Mul(s_q, od))
                   : MulAdd(s_q, ev, Mul(c_q, od));
 
-  const VI q_rem = Max(Sub(q, v127), Zero(di));
+  const VI q_rem = Sub(q, q_clamped);
   if constexpr (kIsCosh) {
     res = BitCast(d, Add(BitCast(di, res), ShiftLeft<23>(q_rem)));
   } else {
@@ -2741,7 +2738,7 @@ HWY_INLINE V SinhCoshFloatImpl(const D d, V x) {
 
   res = IfThenElse(Gt(abs_x, kOverflow), kInf, res);
   if constexpr (!kIsCosh) {
-    res = Xor(res, sign);
+    res = Xor(res, And(SignBit(d), x));
   }
   return IfThenElse(IsNaN(x), x, res);
 }
@@ -2753,7 +2750,9 @@ HWY_INLINE V SinhCoshFloatImpl(const D d, V x) {
  *
  * Valid Lane Types: float32, float64
  *        Max Error: ULP = 4
- *      Valid Range: float32[-89.415985, +89.415985], float64[-709, +709]
+ *      Valid Range: float32[-FLT_MAX, +FLT_MAX], float64[-709, +709]
+ *      For float32, results are finite for |x| <= 89.415985f and infinite
+ *      beyond that limit.
  * @return hyperbolic sine of 'x'
  */
 template <class D, class V, HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
@@ -2761,16 +2760,17 @@ HWY_INLINE V Sinh(const D d, V x) {
   using T = TFromD<D>;
   if constexpr (sizeof(T) == 4) {
     return impl::SinhCoshFloatImpl<false>(d, x);
-  }
-  const V kHalf = Set(d, static_cast<T>(+0.5));
-  const V kOne = Set(d, static_cast<T>(+1.0));
-  const V kTwo = Set(d, static_cast<T>(+2.0));
+  } else {
+    const V kHalf = Set(d, static_cast<T>(+0.5));
+    const V kOne = Set(d, static_cast<T>(+1.0));
+    const V kTwo = Set(d, static_cast<T>(+2.0));
 
-  const V sign = And(SignBit(d), x);  // Extract the sign bit
-  const V abs_x = Xor(x, sign);
-  const V y = Expm1(d, abs_x);
-  const V z = Mul(Div(Add(y, kTwo), Add(y, kOne)), Mul(y, kHalf));
-  return Xor(z, sign);  // Reapply the sign bit
+    const V sign = And(SignBit(d), x);  // Extract the sign bit
+    const V abs_x = Xor(x, sign);
+    const V y = Expm1(d, abs_x);
+    const V z = Mul(Div(Add(y, kTwo), Add(y, kOne)), Mul(y, kHalf));
+    return Xor(z, sign);  // Reapply the sign bit
+  }
 }
 
 template <class D, class V>
@@ -2783,7 +2783,9 @@ HWY_NOINLINE V CallSinh(const D d, VecArg<V> x) {
  *
  * Valid Lane Types: float32, float64
  *        Max Error: ULP = 4
- *      Valid Range: float32[-89.415985, +89.415985], float64[-709, +709]
+ *      Valid Range: float32[-FLT_MAX, +FLT_MAX], float64[-709, +709]
+ *      For float32, results are finite for |x| <= 89.415985f and infinite
+ *      beyond that limit.
  * @return hyperbolic cosine of 'x'
  */
 template <class D, class V, HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
@@ -2791,16 +2793,17 @@ HWY_INLINE V Cosh(const D d, V x) {
   using T = TFromD<D>;
   if constexpr (sizeof(T) == 4) {
     return impl::SinhCoshFloatImpl<true>(d, x);
+  } else {
+    const V kHalf = Set(d, static_cast<T>(+0.5));
+    const V kOne = Set(d, static_cast<T>(+1.0));
+    const V kTwo = Set(d, static_cast<T>(+2.0));
+
+    const V y = Expm1(d, Abs(x));
+    const V z = Mul(Div(Add(y, kTwo), Add(y, kOne)), Mul(y, kHalf));
+
+    // cosh(x) == cosh(|x|) == (expm1(|x|) - sinh(|x|)) + 1 == (y - z) + 1
+    return Add(Sub(y, z), kOne);
   }
-  const V kHalf = Set(d, static_cast<T>(+0.5));
-  const V kOne = Set(d, static_cast<T>(+1.0));
-  const V kTwo = Set(d, static_cast<T>(+2.0));
-
-  const V y = Expm1(d, Abs(x));
-  const V z = Mul(Div(Add(y, kTwo), Add(y, kOne)), Mul(y, kHalf));
-
-  // cosh(x) == cosh(|x|) == (expm1(|x|) - sinh(|x|)) + 1 == (y - z) + 1
-  return Add(Sub(y, z), kOne);
 }
 
 template <class D, class V>
