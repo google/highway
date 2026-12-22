@@ -805,18 +805,21 @@ uint16_t ScalarCLMul8(uint8_t a, uint8_t b) {
   return static_cast<uint16_t>(product);
 }
 
-// Calls func(a, b) with arrays of N u8 such that all pairs are covered, plus
-// random inputs where all lanes of both arguments differ.
+// Calls func(a, b) with arrays of N u8. Covers all pairs unless AdjustedReps
+// reduces the number of repetitions.
 template <class Func>
 void ForeachCLMul8Input(size_t N, const Func& func) {
   auto a = AllocateAligned<uint8_t>(N);
   auto b = AllocateAligned<uint8_t>(N);
   HWY_ASSERT(a && b);
 
-  for (size_t pair = 0; pair < 65536; pair += N) {
+  for (size_t pair = 0; pair < AdjustedReps(65536); pair += N) {
     for (size_t i = 0; i < N; ++i) {
-      a[i] = static_cast<uint8_t>(((pair + i) >> 8) & 0xFF);
-      b[i] = static_cast<uint8_t>((pair + i) & 0xFF);
+      // Multiplying by an odd constant permutes the 16-bit pairs, so that both
+      // a and b are well-distributed even if we do not visit all pairs.
+      const size_t bits = (pair + i) * 0x9E37;
+      a[i] = static_cast<uint8_t>((bits >> 8) & 0xFF);
+      b[i] = static_cast<uint8_t>(bits & 0xFF);
     }
     func(a.get(), b.get());
   }
@@ -910,6 +913,9 @@ class TestGaloisAffine {
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
     constexpr uint64_t kIdentity = 0x0102040810204080ULL;
     constexpr uint64_t kReverse = 0x8040201008040201ULL;
+    // Affine transforms of the AES S-box and its inverse
+    constexpr uint64_t kAes = 0xF1E3C78F1F3E7CF8ULL;
+    constexpr uint64_t kInvAes = 0xA44992254A942952ULL;
 
     TestMatrix<0, 0>(d);
     TestMatrix<0, 0xA5>(d);
@@ -919,18 +925,22 @@ class TestGaloisAffine {
     TestMatrix<kIdentity, 0x80>(d);
     TestMatrix<kReverse, 0>(d);
     TestMatrix<kReverse, 0x01>(d);
-    // Affine transforms of the AES S-box and its inverse
-    TestMatrix<0xF1E3C78F1F3E7CF8ULL, 0x63>(d);
-    TestMatrix<0xA44992254A942952ULL, 0x05>(d);
+    TestMatrix<kAes, 0x63>(d);
+    TestMatrix<kInvAes, 0x05>(d);
     // Arbitrary, without symmetry
     TestMatrix<0x9D3C0B57E2461AF8ULL, 0>(d);
     TestMatrix<0x0123456789ABCDEFULL, 0x3C>(d);
 
-    // Independent of the scalar reference
-    const Vec<D> v = Iota(d, 0x35);
-    HWY_ASSERT_VEC_EQ(d, v, (GaloisAffine<kIdentity, 0>(v)));
-    HWY_ASSERT_VEC_EQ(d, ReverseBits(v), (GaloisAffine<kReverse, 0>(v)));
-    HWY_ASSERT_VEC_EQ(d, Set(d, T{0xA5}), (GaloisAffine<0, 0xA5>(v)));
+    // Independent of the scalar reference. kXorMask defaults to zero.
+    for (size_t start = 0; start < 256; start += Lanes(d)) {
+      const Vec<D> v = Iota(d, start);
+      HWY_ASSERT_VEC_EQ(d, v, GaloisAffine<kIdentity>(v));
+      HWY_ASSERT_VEC_EQ(d, ReverseBits(v), GaloisAffine<kReverse>(v));
+      HWY_ASSERT_VEC_EQ(d, Set(d, T{0xA5}), (GaloisAffine<0, 0xA5>(v)));
+      // The inverse transform restores the original input.
+      HWY_ASSERT_VEC_EQ(
+          d, v, (GaloisAffine<kInvAes, 0x05>(GaloisAffine<kAes, 0x63>(v))));
+    }
   }
 };
 

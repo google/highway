@@ -4822,24 +4822,6 @@ HWY_API V CLMulUpper(V a, V b) {
 
 // ------------------------------ GaloisAffine
 
-namespace detail {
-
-// Returns v in lanes where bit kBit of bits is set, otherwise zero.
-template <int kBit, class V, HWY_IF_U8_D(DFromV<V>)>
-HWY_INLINE V IfBitThenElseZero(V bits, V v) {
-  const DFromV<decltype(v)> d;
-  HWY_IF_CONSTEXPR(kBit == 7) {
-    // Only requires a sign test.
-    const RebindToSigned<decltype(d)> di;
-    return BitCast(d,
-                   IfNegativeThenElseZero(BitCast(di, bits), BitCast(di, v)));
-  }
-  return IfThenElseZero(TestBit(bits, Set(d, static_cast<uint8_t>(1 << kBit))),
-                        v);
-}
-
-}  // namespace detail
-
 // AVX3_DL has native instructions.
 #if (defined(HWY_NATIVE_GALOIS_AFFINE) == defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_GALOIS_AFFINE
@@ -4864,35 +4846,120 @@ constexpr uint8_t GaloisAffineColumn(uint64_t matrix) {
                               (((matrix >> (0 + kBit)) & 1) << 7));
 }
 
+#if HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_SSE2
+
+// Returns the column for input bit kBit in lanes where the most-significant bit
+// of bits is set, else zero.
 template <uint64_t kMatrix, int kBit, class V>
-HWY_INLINE V GaloisAffineTerm(V v) {
-  const DFromV<decltype(v)> d;
+HWY_INLINE V GaloisAffineTerm(V bits) {
+  const DFromV<decltype(bits)> d;
   constexpr uint8_t kColumn = GaloisAffineColumn<kBit>(kMatrix);
-  return IfBitThenElseZero<kBit>(v, Set(d, kColumn));
+  const RebindToSigned<decltype(d)> di;
+  return BitCast(d, IfNegativeThenElseZero(BitCast(di, bits),
+                                           BitCast(di, Set(d, kColumn))));
 }
+
+#else  // use TableLookupBytes
+
+// Returns the XOR of kXorMask and all columns whose bit is set in kNibble.
+// kFirstBit is 0 for the lower nibble of the input, or 4 for the upper.
+template <uint64_t kMatrix, uint8_t kXorMask, int kFirstBit, int kNibble>
+constexpr uint8_t GaloisAffineEntry() {
+  return static_cast<uint8_t>(
+      kXorMask ^
+      ((kNibble & 1) ? GaloisAffineColumn<kFirstBit + 0>(kMatrix) : 0) ^
+      ((kNibble & 2) ? GaloisAffineColumn<kFirstBit + 1>(kMatrix) : 0) ^
+      ((kNibble & 4) ? GaloisAffineColumn<kFirstBit + 2>(kMatrix) : 0) ^
+      ((kNibble & 8) ? GaloisAffineColumn<kFirstBit + 3>(kMatrix) : 0));
+}
+
+// Returns the outputs for all 16 values of a nibble, XORed with kXorMask.
+template <uint64_t kMatrix, uint8_t kXorMask, int kFirstBit, class D>
+HWY_INLINE VFromD<D> GaloisAffineTable(D d) {
+  return Dup128VecFromValues(
+      d, GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 0>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 1>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 2>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 3>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 4>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 5>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 6>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 7>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 8>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 9>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 10>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 11>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 12>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 13>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 14>(),
+      GaloisAffineEntry<kMatrix, kXorMask, kFirstBit, 15>());
+}
+
+#endif  // HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_SSE2
 
 }  // namespace detail
 
-template <uint64_t kMatrix, uint8_t kXorMask, class V, HWY_IF_U8_D(DFromV<V>)>
+template <uint64_t kMatrix, uint8_t kXorMask = 0, class V,
+          HWY_IF_U8_D(DFromV<V>)>
 HWY_API V GaloisAffine(V v) {
   const DFromV<decltype(v)> d;
-  const V t0 = detail::GaloisAffineTerm<kMatrix, 0>(v);
-  const V t1 = detail::GaloisAffineTerm<kMatrix, 1>(v);
-  const V t2 = detail::GaloisAffineTerm<kMatrix, 2>(v);
-  const V t3 = detail::GaloisAffineTerm<kMatrix, 3>(v);
-  const V t4 = detail::GaloisAffineTerm<kMatrix, 4>(v);
-  const V t5 = detail::GaloisAffineTerm<kMatrix, 5>(v);
-  const V t6 = detail::GaloisAffineTerm<kMatrix, 6>(v);
+
+#if HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_SSE2
+  // TableLookupBytes is slow on SSE2, and limited to one byte on SCALAR.
+  // Instead, move each bit into the sign bit.
+  const V v6 = Add(v, v);
+  const V v5 = Add(v6, v6);
+  const V v4 = Add(v5, v5);
+  const V v3 = Add(v4, v4);
+  const V v2 = Add(v3, v3);
+  const V v1 = Add(v2, v2);
+  const V v0 = Add(v1, v1);
   const V t7 = detail::GaloisAffineTerm<kMatrix, 7>(v);
+  const V t6 = detail::GaloisAffineTerm<kMatrix, 6>(v6);
+  const V t5 = detail::GaloisAffineTerm<kMatrix, 5>(v5);
+  const V t4 = detail::GaloisAffineTerm<kMatrix, 4>(v4);
+  const V t3 = detail::GaloisAffineTerm<kMatrix, 3>(v3);
+  const V t2 = detail::GaloisAffineTerm<kMatrix, 2>(v2);
+  const V t1 = detail::GaloisAffineTerm<kMatrix, 1>(v1);
+  const V t0 = detail::GaloisAffineTerm<kMatrix, 0>(v0);
   return Xor3(Xor3(t0, t1, t2), Xor3(t3, t4, t5),
               Xor3(t6, t7, Set(d, kXorMask)));
+#else  // HWY_TARGET != HWY_SCALAR && HWY_TARGET != HWY_SSE2
+
+#if HWY_TARGET == HWY_RVV
+  // Need at least LMUL=1 on RVV to ensure that Lanes(d_tbl) is at least 16
+  const ScalableTag<uint8_t, HWY_MAX(HWY_POW2_D(DFromV<V>), 0)> d_tbl;
+#else
+  const FixedTag<uint8_t, HWY_MAX(HWY_MAX_LANES_D(DFromV<V>), 16)> d_tbl;
+#endif
+
+  // The transform is linear, hence we can look up the output for each nibble
+  // and XOR them. kXorMask is only added to one of the tables.
+  const auto tblL = detail::GaloisAffineTable<kMatrix, kXorMask, 0>(d_tbl);
+  const auto tblU = detail::GaloisAffineTable<kMatrix, 0, 4>(d_tbl);
+  const V vL = And(v, Set(d, uint8_t{0xF}));
+  const V vU = ShiftRight<4>(v);  // byte shift => upper bits are zero
+
+#if HWY_TARGET == HWY_RVV
+  // On RVV, use TableLookupLanes to avoid unnecessary overhead
+  const V outL =
+      ResizeBitCast(d, TableLookupLanes(tblL, ResizeBitCast(d_tbl, vL)));
+  const V outU =
+      ResizeBitCast(d, TableLookupLanes(tblU, ResizeBitCast(d_tbl, vU)));
+#else   // HWY_TARGET != HWY_RVV
+  const V outL = TableLookupBytes(tblL, vL);
+  const V outU = TableLookupBytes(tblU, vU);
+#endif  // HWY_TARGET == HWY_RVV
+
+  return Xor(outL, outU);
+#endif  // HWY_TARGET == HWY_SCALAR || HWY_TARGET == HWY_SSE2
 }
 
 #endif  // HWY_NATIVE_GALOIS_AFFINE
 
 // ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
 
-// AVX3_DL, NEON, SVE2 and PPC8 with crypto have native instructions.
+// AVX3_DL, NEON, SVE2, Z14 and PPC8 with crypto have native instructions.
 #if (defined(HWY_NATIVE_CLMUL_8) == defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_CLMUL_8
 #undef HWY_NATIVE_CLMUL_8
@@ -4900,43 +4967,73 @@ HWY_API V GaloisAffine(V v) {
 #define HWY_NATIVE_CLMUL_8
 #endif
 
+namespace detail {
+
+// Returns v in lanes where the most-significant bit of bits is set, else zero.
+template <class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_INLINE V IfMSBThenElseZero(V bits, V v) {
+  const DFromV<decltype(v)> d;
+  const RebindToSigned<decltype(d)> di;
+  return BitCast(d, IfNegativeThenElseZero(BitCast(di, bits), BitCast(di, v)));
+}
+
+}  // namespace detail
+
 template <class V, HWY_IF_U8_D(DFromV<V>)>
 HWY_API V CLMul(V a, V b) {
-  // XOR of all a << i for which bit i of b is set.
-  const V a1 = Add(a, a);
-  const V a2 = Add(a1, a1);
-  const V a3 = Add(a2, a2);
-  const V a4 = Add(a3, a3);
-  const V a5 = Add(a4, a4);
-  const V a6 = Add(a5, a5);
-  const V a7 = Add(a6, a6);
-  const V p0 = detail::IfBitThenElseZero<0>(b, a);
-  const V p1 = detail::IfBitThenElseZero<1>(b, a1);
-  const V p2 = detail::IfBitThenElseZero<2>(b, a2);
-  const V p3 = detail::IfBitThenElseZero<3>(b, a3);
-  const V p4 = detail::IfBitThenElseZero<4>(b, a4);
-  const V p5 = detail::IfBitThenElseZero<5>(b, a5);
-  const V p6 = detail::IfBitThenElseZero<6>(b, a6);
-  const V p7 = detail::IfBitThenElseZero<7>(b, a7);
-  return Xor3(Xor3(p0, p1, p2), Xor3(p3, p4, p5), Xor(p6, p7));
+  // Horner's method: starting from the most-significant bit of b, double the
+  // sum and add a if the bit is set. Shifting b left moves the next bit into
+  // the sign bit, which avoids per-bit mask constants.
+  V sum = detail::IfMSBThenElseZero(b, a);
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  b = Add(b, b);
+  sum = Xor(Add(sum, sum), detail::IfMSBThenElseZero(b, a));
+  return sum;
 }
 
 template <class V, HWY_IF_U8_D(DFromV<V>)>
 HWY_API V CLMulHigh(V a, V b) {
   // XOR of all a >> (8 - i) for which bit i of b is set. Bit 0 does not
-  // contribute to the upper half.
-  const V p1 = detail::IfBitThenElseZero<1>(b, ShiftRight<7>(a));
-  const V p2 = detail::IfBitThenElseZero<2>(b, ShiftRight<6>(a));
-  const V p3 = detail::IfBitThenElseZero<3>(b, ShiftRight<5>(a));
-  const V p4 = detail::IfBitThenElseZero<4>(b, ShiftRight<4>(a));
-  const V p5 = detail::IfBitThenElseZero<5>(b, ShiftRight<3>(a));
-  const V p6 = detail::IfBitThenElseZero<6>(b, ShiftRight<2>(a));
-  const V p7 = detail::IfBitThenElseZero<7>(b, ShiftRight<1>(a));
-  return Xor3(Xor3(p1, p2, p3), Xor3(p4, p5, p6), p7);
+  // contribute to the upper half. Shifting b left moves the next bit into the
+  // sign bit. Shifting a by one each time avoids differing mask constants on
+  // x86, which lacks 8-bit shifts.
+  const V a7 = ShiftRight<1>(a);
+  const V a6 = ShiftRight<1>(a7);
+  const V a5 = ShiftRight<1>(a6);
+  const V a4 = ShiftRight<1>(a5);
+  const V a3 = ShiftRight<1>(a4);
+  const V a2 = ShiftRight<1>(a3);
+  const V a1 = ShiftRight<1>(a2);
+  const V b6 = Add(b, b);
+  const V b5 = Add(b6, b6);
+  const V b4 = Add(b5, b5);
+  const V b3 = Add(b4, b4);
+  const V b2 = Add(b3, b3);
+  const V b1 = Add(b2, b2);
+  const V p7 = detail::IfMSBThenElseZero(b, a7);
+  const V p6 = detail::IfMSBThenElseZero(b6, a6);
+  const V p5 = detail::IfMSBThenElseZero(b5, a5);
+  const V p4 = detail::IfMSBThenElseZero(b4, a4);
+  const V p3 = detail::IfMSBThenElseZero(b3, a3);
+  const V p2 = detail::IfMSBThenElseZero(b2, a2);
+  const V p1 = detail::IfMSBThenElseZero(b1, a1);
+  return Xor3(Xor3(p7, p6, p5), Xor3(p4, p3, p2), p1);
 }
 
-template <class D, HWY_IF_U16_D(D), class V = VFromD<Rebind<uint8_t, D>>>
-HWY_API VFromD<D> WidenCLMul(D d, V a, V b) {
+template <class D, HWY_IF_U16_D(D)>
+HWY_API VFromD<D> WidenCLMul(D d, VFromD<Rebind<uint8_t, D>> a,
+                             VFromD<Rebind<uint8_t, D>> b) {
   using VW = VFromD<D>;
   const VW a16 = PromoteTo(d, a);
   const VW b16 = PromoteTo(d, b);

@@ -3084,7 +3084,7 @@ targets:
     carryless product of `a[i]` and `b[i]` in lane `i`.
 
 *   `V`: `u8` \
-    <code>V **GaloisAffine**&lt;uint64_t kMatrix, uint8_t kXorMask&gt;(V
+    <code>V **GaloisAffine**&lt;uint64_t kMatrix, uint8_t kXorMask = 0&gt;(V
     v)</code>: returns the GF(2) matrix-vector product of the 8x8 bit matrix
     `kMatrix` and `v[i]`, XORed with `kXorMask`. Before the XOR, bit `j` of the
     result is the parity of `v[i]` AND byte `7 - j` of `kMatrix`, where byte 0

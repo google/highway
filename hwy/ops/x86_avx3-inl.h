@@ -145,7 +145,8 @@ HWY_API V RotateRight(V v) {
 #endif
 
 // Generic for all vector lengths. Must be defined after all GaloisAffine.
-template <uint64_t kMatrix, uint8_t kXorMask, class V, HWY_IF_U8_D(DFromV<V>)>
+template <uint64_t kMatrix, uint8_t kXorMask = 0, class V,
+          HWY_IF_U8_D(DFromV<V>)>
 HWY_API V GaloisAffine(V v) {
   const Repartition<uint64_t, DFromV<V>> du64;
   return detail::GaloisAffine<kXorMask>(v, Set(du64, kMatrix));
@@ -205,8 +206,9 @@ HWY_API V CLMulHigh(V a, V b) {
 }
 
 // Generic for all vector lengths.
-template <class D, HWY_IF_U16_D(D), class V = VFromD<Rebind<uint8_t, D>>>
-HWY_API VFromD<D> WidenCLMul(D d, V a, V b) {
+template <class D, HWY_IF_U16_D(D)>
+HWY_API VFromD<D> WidenCLMul(D d, VFromD<Rebind<uint8_t, D>> a,
+                             VFromD<Rebind<uint8_t, D>> b) {
   const Repartition<uint8_t, D> du8;
   using VW = VFromD<D>;
   const VW a16 = PromoteTo(d, a);

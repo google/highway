@@ -5258,7 +5258,13 @@ HWY_API Vec128<uint64_t, N> CLMulUpper(Vec128<uint64_t, N> a,
 #endif
 }
 
+#endif  // HWY_NATIVE_AES
+
 // ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
+
+// On PPC, vec_pmsum_be requires the crypto extension. Z14 always has
+// vec_gfmsum.
+#if HWY_NATIVE_AES || HWY_S390X_HAVE_Z14
 
 #ifdef HWY_NATIVE_CLMUL_8
 #undef HWY_NATIVE_CLMUL_8
@@ -5268,21 +5274,33 @@ HWY_API Vec128<uint64_t, N> CLMulUpper(Vec128<uint64_t, N> a,
 
 namespace detail {
 
+// Returns the XOR of the 16-bit products of both bytes in each u16 lane. This
+// is independent of endianness because XOR is commutative.
+template <size_t N>
+HWY_INLINE Vec128<uint16_t, N / 2> CLMulSumOfBytes(Vec128<uint8_t, N> a,
+                                                   Vec128<uint8_t, N> b) {
+#if HWY_S390X_HAVE_Z14
+  return Vec128<uint16_t, N / 2>{vec_gfmsum(a.raw, b.raw)};
+#else
+  return Vec128<uint16_t, N / 2>{vec_pmsum_be(a.raw, b.raw)};
+#endif
+}
+
 // Returns the 16-bit products of the bytes in the lower/upper half of each u16
-// lane. vec_pmsum_be XORs the products of both bytes, hence zero one of them.
+// lane, by zeroing the other byte so that it does not contribute to the sum.
 HWY_INLINE Vec128<uint16_t> CLMulLowerBytes(Vec128<uint8_t> a,
                                             Vec128<uint8_t> b) {
   const Full128<uint8_t> du8;
   const Full128<uint16_t> du16;
   const auto mask = BitCast(du8, Set(du16, uint16_t{0x00FF}));
-  return Vec128<uint16_t>{vec_pmsum_be(And(a, mask).raw, b.raw)};
+  return CLMulSumOfBytes(And(a, mask), b);
 }
 HWY_INLINE Vec128<uint16_t> CLMulUpperBytes(Vec128<uint8_t> a,
                                             Vec128<uint8_t> b) {
   const Full128<uint8_t> du8;
   const Full128<uint16_t> du16;
-  const auto mask = BitCast(du8, Set(du16, uint16_t{0xFF00}));
-  return Vec128<uint16_t>{vec_pmsum_be(And(a, mask).raw, b.raw)};
+  const auto mask = BitCast(du8, Set(du16, uint16_t{0x00FF}));
+  return CLMulSumOfBytes(AndNot(mask, a), b);
 }
 
 }  // namespace detail
@@ -5319,11 +5337,11 @@ HWY_API VFromD<D> WidenCLMul(D d, VFromD<Rebind<uint8_t, D>> a,
                              VFromD<Rebind<uint8_t, D>> b) {
   // Zero-extending ensures the other product in each pair is zero.
   const Repartition<uint8_t, D> du8;
-  return VFromD<D>{vec_pmsum_be(BitCast(du8, PromoteTo(d, a)).raw,
-                                BitCast(du8, PromoteTo(d, b)).raw)};
+  return detail::CLMulSumOfBytes(BitCast(du8, PromoteTo(d, a)),
+                                 BitCast(du8, PromoteTo(d, b)));
 }
 
-#endif  // HWY_NATIVE_AES
+#endif  // HWY_NATIVE_AES || HWY_S390X_HAVE_Z14
 
 // ================================================== MISC
 
