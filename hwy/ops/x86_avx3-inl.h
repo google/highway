@@ -136,6 +136,93 @@ HWY_API V RotateRight(V v) {
   return detail::GaloisAffine(v, Set(du64, kMatrix));
 }
 
+// ------------------------------ GaloisAffine
+
+#ifdef HWY_NATIVE_GALOIS_AFFINE
+#undef HWY_NATIVE_GALOIS_AFFINE
+#else
+#define HWY_NATIVE_GALOIS_AFFINE
+#endif
+
+// Generic for all vector lengths. Must be defined after all GaloisAffine.
+template <uint64_t kMatrix, uint8_t kXorMask, class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_API V GaloisAffine(V v) {
+  const Repartition<uint64_t, DFromV<V>> du64;
+  return detail::GaloisAffine<kXorMask>(v, Set(du64, kMatrix));
+}
+
+// ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
+
+#ifdef HWY_NATIVE_CLMUL_8
+#undef HWY_NATIVE_CLMUL_8
+#else
+#define HWY_NATIVE_CLMUL_8
+#endif
+
+namespace detail {
+
+// Multiplication in GF(2^8), reduced modulo x^8 + x^4 + x^3 + x + 1. This is
+// the same as carryless multiplication if both inputs are less than 16, because
+// the degree of the product is then at most 6.
+template <size_t N>
+HWY_INLINE Vec128<uint8_t, N> GF2P8Mul(Vec128<uint8_t, N> a,
+                                       Vec128<uint8_t, N> b) {
+  return Vec128<uint8_t, N>{_mm_gf2p8mul_epi8(a.raw, b.raw)};
+}
+HWY_INLINE Vec256<uint8_t> GF2P8Mul(Vec256<uint8_t> a, Vec256<uint8_t> b) {
+  return Vec256<uint8_t>{_mm256_gf2p8mul_epi8(a.raw, b.raw)};
+}
+HWY_INLINE Vec512<uint8_t> GF2P8Mul(Vec512<uint8_t> a, Vec512<uint8_t> b) {
+  return Vec512<uint8_t>{_mm512_gf2p8mul_epi8(a.raw, b.raw)};
+}
+
+}  // namespace detail
+
+// Generic for all vector lengths.
+template <class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_API V CLMul(V a, V b) {
+  const DFromV<decltype(a)> d;
+  const V low_nibble = Set(d, uint8_t{0x0F});
+  const V aL = And(a, low_nibble);
+  const V bL = And(b, low_nibble);
+  const V aH = ShiftRight<4>(a);
+  const V bH = ShiftRight<4>(b);
+  const V mid = Xor(detail::GF2P8Mul(aL, bH), detail::GF2P8Mul(aH, bL));
+  return Xor(detail::GF2P8Mul(aL, bL), ShiftLeft<4>(mid));
+}
+
+// Generic for all vector lengths.
+template <class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_API V CLMulHigh(V a, V b) {
+  const DFromV<decltype(a)> d;
+  const V low_nibble = Set(d, uint8_t{0x0F});
+  const V aL = And(a, low_nibble);
+  const V bL = And(b, low_nibble);
+  const V aH = ShiftRight<4>(a);
+  const V bH = ShiftRight<4>(b);
+  const V mid = Xor(detail::GF2P8Mul(aL, bH), detail::GF2P8Mul(aH, bL));
+  return Xor(detail::GF2P8Mul(aH, bH), ShiftRight<4>(mid));
+}
+
+// Generic for all vector lengths.
+template <class D, HWY_IF_U16_D(D), class V = VFromD<Rebind<uint8_t, D>>>
+HWY_API VFromD<D> WidenCLMul(D d, V a, V b) {
+  const Repartition<uint8_t, D> du8;
+  using VW = VFromD<D>;
+  const VW a16 = PromoteTo(d, a);
+  const VW b16 = PromoteTo(d, b);
+  // Lower nibble in the lower byte, upper nibble in the upper byte.
+  const VW nibbles = Set(d, uint16_t{0x0F0F});
+  const auto aHL = BitCast(du8, And(Or(a16, ShiftLeft<4>(a16)), nibbles));
+  const auto bHL = BitCast(du8, And(Or(b16, ShiftLeft<4>(b16)), nibbles));
+  // Products of the same nibbles are already in the correct position.
+  const VW outer = BitCast(d, detail::GF2P8Mul(aHL, bHL));
+  const VW cross = BitCast(d, detail::GF2P8Mul(aHL, Reverse2(du8, bHL)));
+  const VW mid =
+      And(Xor(cross, ShiftRight<8>(cross)), Set(d, uint16_t{0x00FF}));
+  return Xor(outer, ShiftLeft<4>(mid));
+}
+
 #endif  // HWY_TARGET <= HWY_AVX3_DL
 
 // ------------------------------ Compress

@@ -7377,6 +7377,35 @@ HWY_API svuint64_t CLMulUpper(const svuint64_t a, const svuint64_t b) {
 
 #endif  // HWY_NATIVE_AES
 
+// ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
+
+// Unlike the 64-bit CLMul*, these do not require the AES extension.
+#if HWY_SVE_HAVE_2
+
+#ifdef HWY_NATIVE_CLMUL_8
+#undef HWY_NATIVE_CLMUL_8
+#else
+#define HWY_NATIVE_CLMUL_8
+#endif
+
+HWY_API svuint8_t CLMul(const svuint8_t a, const svuint8_t b) {
+  return svpmul_u8(a, b);
+}
+
+HWY_API svuint8_t CLMulHigh(const svuint8_t a, const svuint8_t b) {
+  // The odd bytes are the upper halves of the products of even/odd lanes.
+  return svtrn2_u8(svreinterpret_u8_u16(svpmullb_u16(a, b)),
+                   svreinterpret_u8_u16(svpmullt_u16(a, b)));
+}
+
+template <class D, HWY_IF_U16_D(D)>
+HWY_API svuint16_t WidenCLMul(D /* tag */, const svuint8_t a,
+                              const svuint8_t b) {
+  return svpmullb_u16(detail::ZipLowerSame(a, a), detail::ZipLowerSame(b, b));
+}
+
+#endif  // HWY_SVE_HAVE_2
+
 // ------------------------------ Lt128
 
 namespace detail {

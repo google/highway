@@ -2428,10 +2428,10 @@ HWY_API Vec128<int64_t, N> ShiftLeft(const Vec128<int64_t, N> v) {
 #if HWY_TARGET <= HWY_AVX3_DL
 
 namespace detail {
-template <typename T, size_t N>
+template <uint8_t kXorMask = 0, typename T, size_t N>
 HWY_API Vec128<T, N> GaloisAffine(
     Vec128<T, N> v, VFromD<Repartition<uint64_t, Simd<T, N, 0>>> matrix) {
-  return Vec128<T, N>{_mm_gf2p8affine_epi64_epi8(v.raw, matrix.raw, 0)};
+  return Vec128<T, N>{_mm_gf2p8affine_epi64_epi8(v.raw, matrix.raw, kXorMask)};
 }
 }  // namespace detail
 

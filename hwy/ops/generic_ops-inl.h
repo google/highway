@@ -4820,6 +4820,151 @@ HWY_API V CLMulUpper(V a, V b) {
 
 #endif  // !HWY_NATIVE_AES && (HWY_TARGET != HWY_SCALAR || HWY_IDE)
 
+// ------------------------------ GaloisAffine
+
+namespace detail {
+
+// Returns v in lanes where bit kBit of bits is set, otherwise zero.
+template <int kBit, class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_INLINE V IfBitThenElseZero(V bits, V v) {
+  const DFromV<decltype(v)> d;
+  HWY_IF_CONSTEXPR(kBit == 7) {
+    // Only requires a sign test.
+    const RebindToSigned<decltype(d)> di;
+    return BitCast(d,
+                   IfNegativeThenElseZero(BitCast(di, bits), BitCast(di, v)));
+  }
+  return IfThenElseZero(TestBit(bits, Set(d, static_cast<uint8_t>(1 << kBit))),
+                        v);
+}
+
+}  // namespace detail
+
+// AVX3_DL has native instructions.
+#if (defined(HWY_NATIVE_GALOIS_AFFINE) == defined(HWY_TARGET_TOGGLE))
+#ifdef HWY_NATIVE_GALOIS_AFFINE
+#undef HWY_NATIVE_GALOIS_AFFINE
+#else
+#define HWY_NATIVE_GALOIS_AFFINE
+#endif
+
+namespace detail {
+
+// Returns the bits of the output byte that are toggled by input bit kBit.
+// Output bit i is computed from byte 7 - i of the matrix.
+template <int kBit>
+constexpr uint8_t GaloisAffineColumn(uint64_t matrix) {
+  return static_cast<uint8_t>((((matrix >> (56 + kBit)) & 1) << 0) |
+                              (((matrix >> (48 + kBit)) & 1) << 1) |
+                              (((matrix >> (40 + kBit)) & 1) << 2) |
+                              (((matrix >> (32 + kBit)) & 1) << 3) |
+                              (((matrix >> (24 + kBit)) & 1) << 4) |
+                              (((matrix >> (16 + kBit)) & 1) << 5) |
+                              (((matrix >> (8 + kBit)) & 1) << 6) |
+                              (((matrix >> (0 + kBit)) & 1) << 7));
+}
+
+template <uint64_t kMatrix, int kBit, class V>
+HWY_INLINE V GaloisAffineTerm(V v) {
+  const DFromV<decltype(v)> d;
+  constexpr uint8_t kColumn = GaloisAffineColumn<kBit>(kMatrix);
+  return IfBitThenElseZero<kBit>(v, Set(d, kColumn));
+}
+
+}  // namespace detail
+
+template <uint64_t kMatrix, uint8_t kXorMask, class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_API V GaloisAffine(V v) {
+  const DFromV<decltype(v)> d;
+  const V t0 = detail::GaloisAffineTerm<kMatrix, 0>(v);
+  const V t1 = detail::GaloisAffineTerm<kMatrix, 1>(v);
+  const V t2 = detail::GaloisAffineTerm<kMatrix, 2>(v);
+  const V t3 = detail::GaloisAffineTerm<kMatrix, 3>(v);
+  const V t4 = detail::GaloisAffineTerm<kMatrix, 4>(v);
+  const V t5 = detail::GaloisAffineTerm<kMatrix, 5>(v);
+  const V t6 = detail::GaloisAffineTerm<kMatrix, 6>(v);
+  const V t7 = detail::GaloisAffineTerm<kMatrix, 7>(v);
+  return Xor3(Xor3(t0, t1, t2), Xor3(t3, t4, t5),
+              Xor3(t6, t7, Set(d, kXorMask)));
+}
+
+#endif  // HWY_NATIVE_GALOIS_AFFINE
+
+// ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
+
+// AVX3_DL, NEON, SVE2 and PPC8 with crypto have native instructions.
+#if (defined(HWY_NATIVE_CLMUL_8) == defined(HWY_TARGET_TOGGLE))
+#ifdef HWY_NATIVE_CLMUL_8
+#undef HWY_NATIVE_CLMUL_8
+#else
+#define HWY_NATIVE_CLMUL_8
+#endif
+
+template <class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_API V CLMul(V a, V b) {
+  // XOR of all a << i for which bit i of b is set.
+  const V a1 = Add(a, a);
+  const V a2 = Add(a1, a1);
+  const V a3 = Add(a2, a2);
+  const V a4 = Add(a3, a3);
+  const V a5 = Add(a4, a4);
+  const V a6 = Add(a5, a5);
+  const V a7 = Add(a6, a6);
+  const V p0 = detail::IfBitThenElseZero<0>(b, a);
+  const V p1 = detail::IfBitThenElseZero<1>(b, a1);
+  const V p2 = detail::IfBitThenElseZero<2>(b, a2);
+  const V p3 = detail::IfBitThenElseZero<3>(b, a3);
+  const V p4 = detail::IfBitThenElseZero<4>(b, a4);
+  const V p5 = detail::IfBitThenElseZero<5>(b, a5);
+  const V p6 = detail::IfBitThenElseZero<6>(b, a6);
+  const V p7 = detail::IfBitThenElseZero<7>(b, a7);
+  return Xor3(Xor3(p0, p1, p2), Xor3(p3, p4, p5), Xor(p6, p7));
+}
+
+template <class V, HWY_IF_U8_D(DFromV<V>)>
+HWY_API V CLMulHigh(V a, V b) {
+  // XOR of all a >> (8 - i) for which bit i of b is set. Bit 0 does not
+  // contribute to the upper half.
+  const V p1 = detail::IfBitThenElseZero<1>(b, ShiftRight<7>(a));
+  const V p2 = detail::IfBitThenElseZero<2>(b, ShiftRight<6>(a));
+  const V p3 = detail::IfBitThenElseZero<3>(b, ShiftRight<5>(a));
+  const V p4 = detail::IfBitThenElseZero<4>(b, ShiftRight<4>(a));
+  const V p5 = detail::IfBitThenElseZero<5>(b, ShiftRight<3>(a));
+  const V p6 = detail::IfBitThenElseZero<6>(b, ShiftRight<2>(a));
+  const V p7 = detail::IfBitThenElseZero<7>(b, ShiftRight<1>(a));
+  return Xor3(Xor3(p1, p2, p3), Xor3(p4, p5, p6), p7);
+}
+
+template <class D, HWY_IF_U16_D(D), class V = VFromD<Rebind<uint8_t, D>>>
+HWY_API VFromD<D> WidenCLMul(D d, V a, V b) {
+  using VW = VFromD<D>;
+  const VW a16 = PromoteTo(d, a);
+  const VW b16 = PromoteTo(d, b);
+
+  // Split the inputs into slices whose bits are three apart. At most three
+  // partial products are added at each bit position of a normal integer
+  // product, hence carries only reach the next bit, which is masked out below.
+  const VW slice0 = Set(d, uint16_t{0x49});
+  const VW slice1 = Set(d, uint16_t{0x92});
+  const VW slice2 = Set(d, uint16_t{0x24});
+  const VW a0 = And(a16, slice0);
+  const VW a1 = And(a16, slice1);
+  const VW a2 = And(a16, slice2);
+  const VW b0 = And(b16, slice0);
+  const VW b1 = And(b16, slice1);
+  const VW b2 = And(b16, slice2);
+
+  const VW p0 = Xor3(Mul(a0, b0), Mul(a1, b2), Mul(a2, b1));
+  const VW p1 = Xor3(Mul(a0, b1), Mul(a1, b0), Mul(a2, b2));
+  const VW p2 = Xor3(Mul(a0, b2), Mul(a1, b1), Mul(a2, b0));
+
+  return Or3(And(p0, Set(d, uint16_t{0x9249})),
+             And(p1, Set(d, uint16_t{0x2492})),
+             And(p2, Set(d, uint16_t{0x4924})));
+}
+
+#endif  // HWY_NATIVE_CLMUL_8
+
 // ------------------------------ PopulationCount
 
 #if (defined(HWY_NATIVE_POPCNT) == defined(HWY_TARGET_TOGGLE))

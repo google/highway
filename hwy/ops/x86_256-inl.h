@@ -2357,9 +2357,9 @@ HWY_API Vec256<uint64_t> MulEven(Vec256<uint32_t> a, Vec256<uint32_t> b) {
 
 #if HWY_TARGET <= HWY_AVX3_DL
 namespace detail {
-template <typename T>
+template <uint8_t kXorMask = 0, typename T>
 HWY_API Vec256<T> GaloisAffine(Vec256<T> v, Vec256<uint64_t> matrix) {
-  return Vec256<T>{_mm256_gf2p8affine_epi64_epi8(v.raw, matrix.raw, 0)};
+  return Vec256<T>{_mm256_gf2p8affine_epi64_epi8(v.raw, matrix.raw, kXorMask)};
 }
 }  // namespace detail
 #endif  // HWY_TARGET <= HWY_AVX3_DL

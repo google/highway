@@ -9030,6 +9030,60 @@ HWY_API Vec128<uint64_t> CLMulUpper(Vec128<uint64_t> a, Vec128<uint64_t> b) {
 
 #endif  // HWY_NATIVE_AES
 
+// ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
+
+// Unlike the 64-bit CLMul*, these do not require the AES/PMULL extension.
+#ifdef HWY_NATIVE_CLMUL_8
+#undef HWY_NATIVE_CLMUL_8
+#else
+#define HWY_NATIVE_CLMUL_8
+#endif
+
+HWY_API Vec128<uint8_t> CLMul(Vec128<uint8_t> a, Vec128<uint8_t> b) {
+  return Vec128<uint8_t>(vreinterpretq_u8_p8(
+      vmulq_p8(vreinterpretq_p8_u8(a.raw), vreinterpretq_p8_u8(b.raw))));
+}
+template <size_t N, HWY_IF_V_SIZE_LE(uint8_t, N, 8)>
+HWY_API Vec128<uint8_t, N> CLMul(Vec128<uint8_t, N> a, Vec128<uint8_t, N> b) {
+  return Vec128<uint8_t, N>(vreinterpret_u8_p8(
+      vmul_p8(vreinterpret_p8_u8(a.raw), vreinterpret_p8_u8(b.raw))));
+}
+
+template <class D, HWY_IF_U16_D(D), HWY_IF_V_SIZE_D(D, 16)>
+HWY_API Vec128<uint16_t> WidenCLMul(D /* tag */, Vec64<uint8_t> a,
+                                    Vec64<uint8_t> b) {
+  return Vec128<uint16_t>(vreinterpretq_u16_p16(
+      vmull_p8(vreinterpret_p8_u8(a.raw), vreinterpret_p8_u8(b.raw))));
+}
+template <class D, HWY_IF_U16_D(D), HWY_IF_V_SIZE_LE_D(D, 8)>
+HWY_API VFromD<D> WidenCLMul(D /* tag */, VFromD<Rebind<uint8_t, D>> a,
+                             VFromD<Rebind<uint8_t, D>> b) {
+  return VFromD<D>(vget_low_u16(vreinterpretq_u16_p16(
+      vmull_p8(vreinterpret_p8_u8(a.raw), vreinterpret_p8_u8(b.raw)))));
+}
+
+HWY_API Vec128<uint8_t> CLMulHigh(Vec128<uint8_t> a, Vec128<uint8_t> b) {
+  const DFromV<decltype(a)> d;
+  const RepartitionToWide<decltype(d)> dw;
+  const Vec128<uint16_t> lo = WidenCLMul(dw, LowerHalf(a), LowerHalf(b));
+#if HWY_ARCH_ARM_A64
+  const Vec128<uint16_t> hi(vreinterpretq_u16_p16(
+      vmull_high_p8(vreinterpretq_p8_u8(a.raw), vreinterpretq_p8_u8(b.raw))));
+#else
+  const Half<decltype(d)> dh;
+  const Vec128<uint16_t> hi =
+      WidenCLMul(dw, UpperHalf(dh, a), UpperHalf(dh, b));
+#endif
+  return ConcatOdd(d, BitCast(d, hi), BitCast(d, lo));
+}
+template <size_t N, HWY_IF_V_SIZE_LE(uint8_t, N, 8)>
+HWY_API Vec128<uint8_t, N> CLMulHigh(Vec128<uint8_t, N> a,
+                                     Vec128<uint8_t, N> b) {
+  const uint16x8_t product = vreinterpretq_u16_p16(
+      vmull_p8(vreinterpret_p8_u8(a.raw), vreinterpret_p8_u8(b.raw)));
+  return Vec128<uint8_t, N>(vshrn_n_u16(product, 8));
+}
+
 // ================================================== MISC
 
 template <class D, HWY_IF_F32_D(D)>

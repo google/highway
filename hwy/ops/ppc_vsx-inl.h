@@ -5258,6 +5258,71 @@ HWY_API Vec128<uint64_t, N> CLMulUpper(Vec128<uint64_t, N> a,
 #endif
 }
 
+// ------------------------------ CLMul, CLMulHigh, WidenCLMul (u8)
+
+#ifdef HWY_NATIVE_CLMUL_8
+#undef HWY_NATIVE_CLMUL_8
+#else
+#define HWY_NATIVE_CLMUL_8
+#endif
+
+namespace detail {
+
+// Returns the 16-bit products of the bytes in the lower/upper half of each u16
+// lane. vec_pmsum_be XORs the products of both bytes, hence zero one of them.
+HWY_INLINE Vec128<uint16_t> CLMulLowerBytes(Vec128<uint8_t> a,
+                                            Vec128<uint8_t> b) {
+  const Full128<uint8_t> du8;
+  const Full128<uint16_t> du16;
+  const auto mask = BitCast(du8, Set(du16, uint16_t{0x00FF}));
+  return Vec128<uint16_t>{vec_pmsum_be(And(a, mask).raw, b.raw)};
+}
+HWY_INLINE Vec128<uint16_t> CLMulUpperBytes(Vec128<uint8_t> a,
+                                            Vec128<uint8_t> b) {
+  const Full128<uint8_t> du8;
+  const Full128<uint16_t> du16;
+  const auto mask = BitCast(du8, Set(du16, uint16_t{0xFF00}));
+  return Vec128<uint16_t>{vec_pmsum_be(And(a, mask).raw, b.raw)};
+}
+
+}  // namespace detail
+
+template <size_t N>
+HWY_API Vec128<uint8_t, N> CLMul(Vec128<uint8_t, N> a, Vec128<uint8_t, N> b) {
+  const Full128<uint8_t> du8;
+  const Full128<uint16_t> du16;
+  const Vec128<uint8_t> a_full{a.raw};
+  const Vec128<uint8_t> b_full{b.raw};
+  const auto lower = detail::CLMulLowerBytes(a_full, b_full);
+  const auto upper = detail::CLMulUpperBytes(a_full, b_full);
+  const auto product =
+      IfVecThenElse(Set(du16, uint16_t{0x00FF}), lower, ShiftLeft<8>(upper));
+  return Vec128<uint8_t, N>{BitCast(du8, product).raw};
+}
+
+template <size_t N>
+HWY_API Vec128<uint8_t, N> CLMulHigh(Vec128<uint8_t, N> a,
+                                     Vec128<uint8_t, N> b) {
+  const Full128<uint8_t> du8;
+  const Full128<uint16_t> du16;
+  const Vec128<uint8_t> a_full{a.raw};
+  const Vec128<uint8_t> b_full{b.raw};
+  const auto lower = detail::CLMulLowerBytes(a_full, b_full);
+  const auto upper = detail::CLMulUpperBytes(a_full, b_full);
+  const auto product =
+      IfVecThenElse(Set(du16, uint16_t{0x00FF}), ShiftRight<8>(lower), upper);
+  return Vec128<uint8_t, N>{BitCast(du8, product).raw};
+}
+
+template <class D, HWY_IF_U16_D(D)>
+HWY_API VFromD<D> WidenCLMul(D d, VFromD<Rebind<uint8_t, D>> a,
+                             VFromD<Rebind<uint8_t, D>> b) {
+  // Zero-extending ensures the other product in each pair is zero.
+  const Repartition<uint8_t, D> du8;
+  return VFromD<D>{vec_pmsum_be(BitCast(du8, PromoteTo(d, a)).raw,
+                                BitCast(du8, PromoteTo(d, b)).raw)};
+}
+
 #endif  // HWY_NATIVE_AES
 
 // ================================================== MISC
