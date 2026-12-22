@@ -332,20 +332,49 @@ bool AllUnique(D d, const T* HWY_RESTRICT in, size_t count) {
   if (HWY_UNLIKELY(count <= 1)) return true;
 
   HWY_LANES_CONSTEXPR size_t N = Lanes(d);
+  size_t i = 0;
+
+  // For 32-byte vectors (AVX2), SlideUpLanesOr/SlideDownLanes require
+  // cross-lane shuffles (vperm2i128 + vpalignr), so comparing in[i..i+N-1]
+  // against in[i+1..i+N] via overlapping LoadU is substantially faster.
+  // For 16-byte vectors (SSE/NEON), palignr/vext is single-cycle with 1 load;
+  // for >= 64-byte vectors (AVX-512), an offset LoadU splits every 64B cache
+  // line. Both keep the single-load SlideUpLanesOr path.
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) * sizeof(T) == 32) {
+    for (; i + 4 * N < count; i += 4 * N) {
+      const Mask<D> eq1 =
+          Eq(LoadU(d, in + i + 0 * N), LoadU(d, in + i + 0 * N + 1));
+      const Mask<D> eq2 =
+          Eq(LoadU(d, in + i + 1 * N), LoadU(d, in + i + 1 * N + 1));
+      const Mask<D> eq3 =
+          Eq(LoadU(d, in + i + 2 * N), LoadU(d, in + i + 2 * N + 1));
+      const Mask<D> eq4 =
+          Eq(LoadU(d, in + i + 3 * N), LoadU(d, in + i + 3 * N + 1));
+      if (HWY_UNLIKELY(!AllFalse(d, Or(Or(eq1, eq2), Or(eq3, eq4))))) {
+        return false;
+      }
+    }
+    for (; i + N < count; i += N) {
+      if (HWY_UNLIKELY(
+              !AllFalse(d, Eq(LoadU(d, in + i), LoadU(d, in + i + 1))))) {
+        return false;
+      }
+    }
+    for (; i + 1 < count; ++i) {
+      if (in[i] == in[i + 1]) return false;
+    }
+    return true;
+  }
 
   // Initialize to bitwise complement of in[0] to guarantee in[0] != prev_last.
   Vec<D> prev_last =
       Set(d, static_cast<T>(~static_cast<MakeUnsigned<T>>(in[0])));
-
-  size_t i = 0;
 
   for (; i + 4 * N <= count; i += 4 * N) {
     const Vec<D> v1 = LoadU(d, in + i);
     const Vec<D> v2 = LoadU(d, in + i + N);
     const Vec<D> v3 = LoadU(d, in + i + 2 * N);
     const Vec<D> v4 = LoadU(d, in + i + 3 * N);
-    // Shift v up by 1 lane and insert prev_last. If v is [a, b, c, d], then
-    // prev is [prev_last, a, b, c].
     const Vec<D> prev1 = SlideUpLanesOr(prev_last, d, v1, 1);
     prev_last = SlideDownLanes(d, v1, N - 1);
     const Vec<D> prev2 = SlideUpLanesOr(prev_last, d, v2, 1);
@@ -354,12 +383,14 @@ bool AllUnique(D d, const T* HWY_RESTRICT in, size_t count) {
     prev_last = SlideDownLanes(d, v3, N - 1);
     const Vec<D> prev4 = SlideUpLanesOr(prev_last, d, v4, 1);
     prev_last = SlideDownLanes(d, v4, N - 1);
-    // Any lane where v == prev is a consecutive duplicate.
     const Mask<D> not_unique1 = Eq(v1, prev1);
     const Mask<D> not_unique2 = Eq(v2, prev2);
     const Mask<D> not_unique3 = Eq(v3, prev3);
     const Mask<D> not_unique4 = Eq(v4, prev4);
-    if (HWY_UNLIKELY(!AllFalse(d, Or(Or(not_unique1, not_unique2), Or(not_unique3, not_unique4))))) return false;
+    if (HWY_UNLIKELY(!AllFalse(d, Or(Or(not_unique1, not_unique2),
+                                     Or(not_unique3, not_unique4))))) {
+      return false;
+    }
   }
   for (; i + N <= count; i += N) {
     const Vec<D> v = LoadU(d, in + i);

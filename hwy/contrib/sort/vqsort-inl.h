@@ -2359,20 +2359,42 @@ HWY_INLINE size_t CountAndReplaceNaN(D d, Traits st, T* HWY_RESTRICT keys,
   const Vec<D> sentinel = st.LastValue(d);
   size_t num_nan = 0;
   size_t i = 0;
+  if (num >= 4 * N) {
+    for (; i <= num - 4 * N; i += 4 * N) {
+      const Mask<D> m0 = IsNaN(LoadU(d, keys + i + 0 * N));
+      const Mask<D> m1 = IsNaN(LoadU(d, keys + i + 1 * N));
+      const Mask<D> m2 = IsNaN(LoadU(d, keys + i + 2 * N));
+      const Mask<D> m3 = IsNaN(LoadU(d, keys + i + 3 * N));
+      if (HWY_UNLIKELY(!AllFalse(d, Or(Or(m0, m1), Or(m2, m3))))) {
+        BlendedStore(sentinel, m0, d, keys + i + 0 * N);
+        BlendedStore(sentinel, m1, d, keys + i + 1 * N);
+        BlendedStore(sentinel, m2, d, keys + i + 2 * N);
+        BlendedStore(sentinel, m3, d, keys + i + 3 * N);
+        num_nan += CountTrue(d, m0) + CountTrue(d, m1) + CountTrue(d, m2) +
+                   CountTrue(d, m3);
+      }
+    }
+  }
   if (num >= N) {
     for (; i <= num - N; i += N) {
       const Mask<D> is_nan = IsNaN(LoadU(d, keys + i));
-      BlendedStore(sentinel, is_nan, d, keys + i);
-      num_nan += CountTrue(d, is_nan);
+      if (HWY_UNLIKELY(!AllFalse(d, is_nan))) {
+        BlendedStore(sentinel, is_nan, d, keys + i);
+        num_nan += CountTrue(d, is_nan);
+      }
     }
   }
 
   const size_t remaining = num - i;
   HWY_DASSERT(remaining < N);
-  const Vec<D> v = LoadN(d, keys + i, remaining);
-  const Mask<D> is_nan = IsNaN(v);
-  StoreN(IfThenElse(is_nan, sentinel, v), d, keys + i, remaining);
-  num_nan += CountTrue(d, is_nan);
+  if (remaining != 0) {
+    const Vec<D> v = LoadN(d, keys + i, remaining);
+    const Mask<D> is_nan = IsNaN(v);
+    if (HWY_UNLIKELY(!AllFalse(d, is_nan))) {
+      StoreN(IfThenElse(is_nan, sentinel, v), d, keys + i, remaining);
+      num_nan += CountTrue(d, is_nan);
+    }
+  }
   return num_nan;
 }
 
@@ -2393,21 +2415,56 @@ HWY_INLINE size_t PartitionNaNToBack(D d, Traits, T* HWY_RESTRICT keys,
                                      size_t num) {
   const size_t N = Lanes(d);
   size_t w = 0, i = 0;
+  // Fast untouched-prefix loop: skip stores entirely while no NaNs are seen.
+  if (num >= 4 * N) {
+    for (; i <= num - 4 * N; i += 4 * N) {
+      const Vec<D> v0 = LoadU(d, keys + i + 0 * N);
+      const Vec<D> v1 = LoadU(d, keys + i + 1 * N);
+      const Vec<D> v2 = LoadU(d, keys + i + 2 * N);
+      const Vec<D> v3 = LoadU(d, keys + i + 3 * N);
+      const Mask<D> n0 = IsNaN(v0);
+      const Mask<D> n1 = IsNaN(v1);
+      const Mask<D> n2 = IsNaN(v2);
+      const Mask<D> n3 = IsNaN(v3);
+      if (HWY_LIKELY(AllFalse(d, Or(Or(n0, n1), Or(n2, n3))))) {
+        w += 4 * N;
+        continue;
+      }
+      w += CompressStore(v0, Not(n0), d, keys + w);
+      w += CompressStore(v1, Not(n1), d, keys + w);
+      w += CompressStore(v2, Not(n2), d, keys + w);
+      w += CompressStore(v3, Not(n3), d, keys + w);
+      i += 4 * N;
+      break;
+    }
+  }
   if (num >= N) {
     for (; i <= num - N; i += N) {
       const Vec<D> v = LoadU(d, keys + i);
-      w += CompressStore(v, Not(IsNaN(v)), d, keys + w);
+      const Mask<D> is_nan = IsNaN(v);
+      if (w == i && HWY_LIKELY(AllFalse(d, is_nan))) {
+        w += N;
+        continue;
+      }
+      w += CompressStore(v, Not(is_nan), d, keys + w);
     }
   }
   const size_t remaining = num - i;
   if (remaining != 0) {
     const Vec<D> v = LoadN(d, keys + i, remaining);  // pads with non-NaN zero
-    const Mask<D> keep = And(FirstN(d, remaining), Not(IsNaN(v)));
-    const size_t count = CountTrue(d, keep);
-    StoreN(Compress(v, keep), d, keys + w, count);
-    w += count;
+    const Mask<D> is_nan = IsNaN(v);
+    if (w == i && HWY_LIKELY(AllFalse(d, is_nan))) {
+      w += remaining;
+    } else {
+      const Mask<D> keep = And(FirstN(d, remaining), Not(is_nan));
+      const size_t count = CountTrue(d, keep);
+      StoreN(Compress(v, keep), d, keys + w, count);
+      w += count;
+    }
   }
-  Fill(d, ScalarNaN<T>(), num - w, keys + w);
+  if (HWY_UNLIKELY(w != num)) {
+    Fill(d, ScalarNaN<T>(), num - w, keys + w);
+  }
   return num - w;
 }
 
