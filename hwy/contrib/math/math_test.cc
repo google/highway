@@ -19,6 +19,7 @@
 
 #include <cfloat>  // FLT_MAX
 #include <cmath>   // std::abs
+#include <limits>
 
 // For faster tests. Not using AES, hence NEON_WITHOUT_AES is sufficient.
 // SVE is mostly superseded by SVE2.
@@ -212,6 +213,74 @@ HWY_NOINLINE void TestAllPow() {
   ForFloat3264Types(ForPartialVectors<TestPow>());
 }
 
+// Verifies Pow sign/parity edge cases (large odd/even integers, +-inf, NaN,
+// negative zero) and Tgamma reflection sign on negative non-integers.
+struct TestPowAndTgammaParity {
+  template <class T, class D>
+  HWY_NOINLINE void operator()(T, D d) {
+    const T inf = std::numeric_limits<T>::infinity();
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const T mant_end = MantissaEnd<T>();  // 2^23 (f32) or 2^52 (f64)
+    const T a_vals[] = {static_cast<T>(-2.0), static_cast<T>(-1.0),
+                        static_cast<T>(-0.5), static_cast<T>(-0.0),
+                        static_cast<T>(0.0),  static_cast<T>(2.0),
+                        -inf,                 inf};
+    const T b_vals[] = {
+        static_cast<T>(0.0),
+        static_cast<T>(-0.0),
+        static_cast<T>(1.0),
+        static_cast<T>(-1.0),
+        static_cast<T>(2.0),
+        static_cast<T>(-2.0),
+        static_cast<T>(3.0),
+        static_cast<T>(-3.0),
+        static_cast<T>(0.5),
+        static_cast<T>(-0.5),
+        mant_end,
+        mant_end + static_cast<T>(1.0),
+        -(mant_end + static_cast<T>(1.0)),
+        static_cast<T>(2.0) * mant_end - static_cast<T>(1.0),
+        -(static_cast<T>(2.0) * mant_end - static_cast<T>(1.0)),
+        static_cast<T>(2.0) * mant_end,
+        inf,
+        -inf,
+        nan};
+    uint64_t max_ulp = 0;
+    for (T a : a_vals) {
+      for (T b : b_vals) {
+        const T actual = GetLane(CallPow(d, Set(d, a), Set(d, b)));
+        const T expected = static_cast<T>(
+            std::pow(static_cast<double>(a), static_cast<double>(b)));
+        if (std::isnan(expected)) {
+          HWY_ASSERT(std::isnan(actual));
+        } else if (std::isinf(expected) || expected == static_cast<T>(0.0)) {
+          HWY_ASSERT_EQ(expected, actual);
+          HWY_ASSERT_EQ(std::signbit(expected), std::signbit(actual));
+        } else {
+          HWY_ASSERT_EQ(std::signbit(expected), std::signbit(actual));
+          TestPow::CheckPowResult(d, expected, actual, a, b, max_ulp, 5);
+        }
+      }
+    }
+
+    const T neg_gamma[] = {static_cast<T>(-0.5),   static_cast<T>(-1.5),
+                           static_cast<T>(-2.5),   static_cast<T>(-3.5),
+                           static_cast<T>(-4.5),   static_cast<T>(-10.25),
+                           static_cast<T>(-11.25)};
+    for (T x : neg_gamma) {
+      const T actual = GetLane(CallTgamma(d, Set(d, x)));
+      const T expected = static_cast<T>(std::tgamma(static_cast<double>(x)));
+      HWY_ASSERT_EQ(std::signbit(expected), std::signbit(actual));
+      const uint64_t ulp = hwy::detail::ComputeUlpDelta(actual, expected);
+      HWY_ASSERT(ulp <= 8);
+    }
+  }
+};
+
+HWY_NOINLINE void TestAllPowAndTgammaParity() {
+  ForFloat3264Types(ForPartialVectors<TestPowAndTgammaParity>());
+}
+
 // expm1(+/-0) must preserve the sign of zero (C11 F.10.3.3). The ULP comparator
 // used by the other math tests treats +0 == -0, so check the bit pattern.
 struct TestExpm1SignedZero {
@@ -287,6 +356,7 @@ HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllTgamma);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllLogGamma);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllLogGammaOverflow);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllPow);
+HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllPowAndTgammaParity);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllExpm1SignedZero);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllSignedZero);
 HWY_AFTER_TEST();
