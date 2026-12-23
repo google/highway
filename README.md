@@ -462,7 +462,7 @@ flags must match the predefined macro checks for `HWY_BASELINE_*` in
 `set_macros-inl.h`. For x86, suggested flags are currently:
 
 -   `HWY_AVX2`: `-march=x86-64-v3 -maes -mpclmul`, or `-march=haswell -maes`
--   `HWY_AVX3`: `-march=x86-64-v4`, or `-march=skx`
+-   `HWY_AVX3`: `-march=x86-64-v4 -maes -mpclmul`, or `-march=skx`
 -   `HWY_AVX3_DL`: `-march=icelake-server`
 -   `HWY_ZEN4`: `-march=znver4`
 -   `HWY_AVX3_SPR`: `-march=icelake-server -mavx512fp16 -mavx512bf16 -mamx-tile
