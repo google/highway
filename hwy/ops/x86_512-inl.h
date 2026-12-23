@@ -1399,9 +1399,9 @@ HWY_API Vec512<int64_t> Abs(const Vec512<int64_t> v) {
 
 #if HWY_TARGET <= HWY_AVX3_DL
 namespace detail {
-template <typename T>
+template <uint8_t kXorMask = 0, typename T>
 HWY_API Vec512<T> GaloisAffine(Vec512<T> v, Vec512<uint64_t> matrix) {
-  return Vec512<T>{_mm512_gf2p8affine_epi64_epi8(v.raw, matrix.raw, 0)};
+  return Vec512<T>{_mm512_gf2p8affine_epi64_epi8(v.raw, matrix.raw, kXorMask)};
 }
 }  // namespace detail
 #endif  // HWY_TARGET <= HWY_AVX3_DL

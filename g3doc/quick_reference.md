@@ -3009,7 +3009,9 @@ elements are false.
 
 ### Crypto
 
-Ops in this section are only available if `HWY_TARGET != HWY_SCALAR`:
+Ops in this section are only available if `HWY_TARGET != HWY_SCALAR`, except
+`CLMul`, `CLMulHigh`, `WidenCLMul` and `GaloisAffine`, which are supported on all
+targets:
 
 *   `V`: `u8` \
     <code>V **AESRound**(V state, V round_key)</code>: one round of AES
@@ -3067,6 +3069,28 @@ Ops in this section are only available if `HWY_TARGET != HWY_SCALAR`:
 *   `V`: `u64` \
     <code>V **CLMulUpper**(V a, V b)</code>: as CLMulLower, but multiplies the
     upper 64 bits of each 128-bit block.
+
+*   `V`: `u8` \
+    <code>V **CLMul**(V a, V b)</code>: returns the lower 8 bits of the
+    carryless product of `a[i]` and `b[i]`, without modular reduction.
+
+*   `V`: `u8` \
+    <code>V **CLMulHigh**(V a, V b)</code>: returns the upper 8 bits of the
+    16-bit carryless product of `a[i]` and `b[i]`. The most-significant bit of
+    each lane is always zero.
+
+*   `V`: `u8`, `D`: `Rebind<uint16_t, DFromV<V>>` \
+    <code>Vec&lt;D&gt; **WidenCLMul**(D d, V a, V b)</code>: returns the 16-bit
+    carryless product of `a[i]` and `b[i]` in lane `i`.
+
+*   `V`: `u8` \
+    <code>V **GaloisAffine**&lt;uint64_t kMatrix, uint8_t kXorMask = 0&gt;(V
+    v)</code>: returns the GF(2) matrix-vector product of the 8x8 bit matrix
+    `kMatrix` and `v[i]`, XORed with `kXorMask`. Before the XOR, bit `j` of the
+    result is the parity of `v[i]` AND byte `7 - j` of `kMatrix`, where byte 0
+    is the least-significant. This matches the x86 GFNI GF2P8AFFINEQB
+    instruction. For example, `0x0102040810204080` is the identity matrix and
+    `0x8040201008040201` reverses the bits in each lane.
 
 ## Preprocessor macros
 
