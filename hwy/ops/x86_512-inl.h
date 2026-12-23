@@ -8361,17 +8361,10 @@ HWY_API Vec512<uint64_t> CLMulLower(Vec512<uint64_t> va, Vec512<uint64_t> vb) {
 #if HWY_TARGET <= HWY_AVX3_DL
   return Vec512<uint64_t>{_mm512_clmulepi64_epi128(va.raw, vb.raw, 0x00)};
 #else
-  alignas(64) uint64_t a[8];
-  alignas(64) uint64_t b[8];
   const DFromV<decltype(va)> d;
-  const Half<Half<decltype(d)>> d128;
-  Store(va, d, a);
-  Store(vb, d, b);
-  for (size_t i = 0; i < 8; i += 2) {
-    const auto mul = CLMulLower(Load(d128, a + i), Load(d128, b + i));
-    Store(mul, d128, a + i);
-  }
-  return Load(d, a);
+  const Half<decltype(d)> d2;
+  return Combine(d, CLMulLower(UpperHalf(d2, va), UpperHalf(d2, vb)),
+                 CLMulLower(LowerHalf(va), LowerHalf(vb)));
 #endif
 }
 
@@ -8379,17 +8372,10 @@ HWY_API Vec512<uint64_t> CLMulUpper(Vec512<uint64_t> va, Vec512<uint64_t> vb) {
 #if HWY_TARGET <= HWY_AVX3_DL
   return Vec512<uint64_t>{_mm512_clmulepi64_epi128(va.raw, vb.raw, 0x11)};
 #else
-  alignas(64) uint64_t a[8];
-  alignas(64) uint64_t b[8];
   const DFromV<decltype(va)> d;
-  const Half<Half<decltype(d)>> d128;
-  Store(va, d, a);
-  Store(vb, d, b);
-  for (size_t i = 0; i < 8; i += 2) {
-    const auto mul = CLMulUpper(Load(d128, a + i), Load(d128, b + i));
-    Store(mul, d128, a + i);
-  }
-  return Load(d, a);
+  const Half<decltype(d)> d2;
+  return Combine(d, CLMulUpper(UpperHalf(d2, va), UpperHalf(d2, vb)),
+                 CLMulUpper(LowerHalf(va), LowerHalf(vb)));
 #endif
 }
 
@@ -8772,12 +8758,10 @@ HWY_API Vec512<T> Expand(Vec512<T> v, const Mask512<T> mask) {
   const Mask256<T> maskL{
       static_cast<Bits>(mask.raw & static_cast<Bits>((1ULL << (N / 2)) - 1))};
   const Mask256<T> maskH{static_cast<Bits>(mask.raw >> (N / 2))};
-  // In AVX3 we can permutevar, which avoids a potential store to load
-  // forwarding stall vs. reloading the input.
-  alignas(64) uint16_t iota[64] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
-                                   11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                                   22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
-  const Vec512<uint16_t> indices = LoadU(du, iota + CountTrue(dh, maskL));
+  // In AVX3 we can permutevar directly in registers using Iota, avoiding stack
+  // initialization and potential store-to-load forwarding stalls.
+  const Vec512<uint16_t> indices =
+      Iota(du, static_cast<uint16_t>(CountTrue(dh, maskL)));
   const Vec512<uint16_t> shifted{_mm512_permutexvar_epi16(indices.raw, vu.raw)};
   const Vec256<T> expandL = Expand(LowerHalf(v), maskL);
   const Vec256<T> expandH = Expand(LowerHalf(BitCast(d, shifted)), maskH);

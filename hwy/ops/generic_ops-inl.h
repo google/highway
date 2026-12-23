@@ -9908,7 +9908,8 @@ HWY_API bool AllBits1(D d, V v) {
 
 template <class D, class V = VFromD<D>>
 HWY_API bool AllBits0(D d, V v) {
-  return AllTrue(d, Eq(v, Zero(d)));
+  const RebindToUnsigned<decltype(d)> du;
+  return AllTrue(du, Eq(BitCast(du, v), Zero(du)));
 }
 #endif  // HWY_NATIVE_ALLZEROS
 

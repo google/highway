@@ -1127,43 +1127,49 @@ HWY_API svint64_t SumsOf8(const svint8_t v) {
 #if HWY_SVE_HAVE_2
 namespace detail {
 
-HWY_INLINE svint16_t SumsOf2(hwy::SignedTag /*type_tag*/,
-                             hwy::SizeTag<1> /*lane_size_tag*/, svint8_t v) {
+HWY_INLINE svint16_t SumsOf2Impl(hwy::SignedTag /*type_tag*/,
+                                 hwy::SizeTag<1> /*lane_size_tag*/,
+                                 svint8_t v) {
   const ScalableTag<int16_t> di16;
   const svbool_t pg = detail::PTrue(di16);
   return svadalp_s16_x(pg, Zero(di16), v);
 }
 
-HWY_INLINE svuint16_t SumsOf2(hwy::UnsignedTag /*type_tag*/,
-                              hwy::SizeTag<1> /*lane_size_tag*/, svuint8_t v) {
+HWY_INLINE svuint16_t SumsOf2Impl(hwy::UnsignedTag /*type_tag*/,
+                                  hwy::SizeTag<1> /*lane_size_tag*/,
+                                  svuint8_t v) {
   const ScalableTag<uint16_t> du16;
   const svbool_t pg = detail::PTrue(du16);
   return svadalp_u16_x(pg, Zero(du16), v);
 }
 
-HWY_INLINE svint32_t SumsOf2(hwy::SignedTag /*type_tag*/,
-                             hwy::SizeTag<2> /*lane_size_tag*/, svint16_t v) {
+HWY_INLINE svint32_t SumsOf2Impl(hwy::SignedTag /*type_tag*/,
+                                 hwy::SizeTag<2> /*lane_size_tag*/,
+                                 svint16_t v) {
   const ScalableTag<int32_t> di32;
   const svbool_t pg = detail::PTrue(di32);
   return svadalp_s32_x(pg, Zero(di32), v);
 }
 
-HWY_INLINE svuint32_t SumsOf2(hwy::UnsignedTag /*type_tag*/,
-                              hwy::SizeTag<2> /*lane_size_tag*/, svuint16_t v) {
+HWY_INLINE svuint32_t SumsOf2Impl(hwy::UnsignedTag /*type_tag*/,
+                                  hwy::SizeTag<2> /*lane_size_tag*/,
+                                  svuint16_t v) {
   const ScalableTag<uint32_t> du32;
   const svbool_t pg = detail::PTrue(du32);
   return svadalp_u32_x(pg, Zero(du32), v);
 }
 
-HWY_INLINE svint64_t SumsOf2(hwy::SignedTag /*type_tag*/,
-                             hwy::SizeTag<4> /*lane_size_tag*/, svint32_t v) {
+HWY_INLINE svint64_t SumsOf2Impl(hwy::SignedTag /*type_tag*/,
+                                 hwy::SizeTag<4> /*lane_size_tag*/,
+                                 svint32_t v) {
   const ScalableTag<int64_t> di64;
   const svbool_t pg = detail::PTrue(di64);
   return svadalp_s64_x(pg, Zero(di64), v);
 }
 
-HWY_INLINE svuint64_t SumsOf2(hwy::UnsignedTag /*type_tag*/,
-                              hwy::SizeTag<4> /*lane_size_tag*/, svuint32_t v) {
+HWY_INLINE svuint64_t SumsOf2Impl(hwy::UnsignedTag /*type_tag*/,
+                                  hwy::SizeTag<4> /*lane_size_tag*/,
+                                  svuint32_t v) {
   const ScalableTag<uint64_t> du64;
   const svbool_t pg = detail::PTrue(du64);
   return svadalp_u64_x(pg, Zero(du64), v);
@@ -1175,23 +1181,27 @@ HWY_INLINE svuint64_t SumsOf2(hwy::UnsignedTag /*type_tag*/,
 // ------------------------------ SumsOf4
 namespace detail {
 
-HWY_INLINE svint32_t SumsOf4(hwy::SignedTag /*type_tag*/,
-                             hwy::SizeTag<1> /*lane_size_tag*/, svint8_t v) {
+HWY_INLINE svint32_t SumsOf4Impl(hwy::SignedTag /*type_tag*/,
+                                 hwy::SizeTag<1> /*lane_size_tag*/,
+                                 svint8_t v) {
   return svdot_n_s32(Zero(ScalableTag<int32_t>()), v, 1);
 }
 
-HWY_INLINE svuint32_t SumsOf4(hwy::UnsignedTag /*type_tag*/,
-                              hwy::SizeTag<1> /*lane_size_tag*/, svuint8_t v) {
+HWY_INLINE svuint32_t SumsOf4Impl(hwy::UnsignedTag /*type_tag*/,
+                                  hwy::SizeTag<1> /*lane_size_tag*/,
+                                  svuint8_t v) {
   return svdot_n_u32(Zero(ScalableTag<uint32_t>()), v, 1);
 }
 
-HWY_INLINE svint64_t SumsOf4(hwy::SignedTag /*type_tag*/,
-                             hwy::SizeTag<2> /*lane_size_tag*/, svint16_t v) {
+HWY_INLINE svint64_t SumsOf4Impl(hwy::SignedTag /*type_tag*/,
+                                 hwy::SizeTag<2> /*lane_size_tag*/,
+                                 svint16_t v) {
   return svdot_n_s64(Zero(ScalableTag<int64_t>()), v, 1);
 }
 
-HWY_INLINE svuint64_t SumsOf4(hwy::UnsignedTag /*type_tag*/,
-                              hwy::SizeTag<2> /*lane_size_tag*/, svuint16_t v) {
+HWY_INLINE svuint64_t SumsOf4Impl(hwy::UnsignedTag /*type_tag*/,
+                                  hwy::SizeTag<2> /*lane_size_tag*/,
+                                  svuint16_t v) {
   return svdot_n_u64(Zero(ScalableTag<uint64_t>()), v, 1);
 }
 
