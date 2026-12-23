@@ -2393,7 +2393,20 @@ HWY_INLINE size_t PartitionNaNToBack(D d, Traits, T* HWY_RESTRICT keys,
                                      size_t num) {
   const size_t N = Lanes(d);
   size_t w = 0, i = 0;
+  if (num >= 2 * N) {
+    // Skip stores until the first vector containing a NaN.
+    for (; i <= num - 2 * N; i += 2 * N) {
+      const Vec<D> v0 = LoadU(d, keys + i);
+      const Vec<D> v1 = LoadU(d, keys + i + N);
+      if (HWY_UNLIKELY(!AllFalse(d, IsEitherNaN(v0, v1)))) break;
+    }
+  }
   if (num >= N) {
+    for (; i <= num - N; i += N) {
+      if (HWY_UNLIKELY(!AllFalse(d, IsNaN(LoadU(d, keys + i))))) break;
+    }
+    w = i;
+
     for (; i <= num - N; i += N) {
       const Vec<D> v = LoadU(d, keys + i);
       w += CompressStore(v, Not(IsNaN(v)), d, keys + w);
@@ -2402,7 +2415,9 @@ HWY_INLINE size_t PartitionNaNToBack(D d, Traits, T* HWY_RESTRICT keys,
   const size_t remaining = num - i;
   if (remaining != 0) {
     const Vec<D> v = LoadN(d, keys + i, remaining);  // pads with non-NaN zero
-    const Mask<D> keep = And(FirstN(d, remaining), Not(IsNaN(v)));
+    const Mask<D> is_nan = IsNaN(v);
+    if (w == i && AllFalse(d, is_nan)) return 0;
+    const Mask<D> keep = AndNot(is_nan, FirstN(d, remaining));
     const size_t count = CountTrue(d, keep);
     StoreN(Compress(v, keep), d, keys + w, count);
     w += count;
