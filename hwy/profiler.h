@@ -158,10 +158,11 @@ HWY_INLINE_VAR constexpr size_t kNumFlags = 1;
 
 // Upper bounds for fixed-size data structures, guarded via HWY_DASSERT:
 
-// Maximum nesting of zones, chosen such that `PerWorker` is 256 bytes.
-HWY_INLINE_VAR constexpr size_t kMaxDepth = 13;
-// Reports with more than ~50 are anyway difficult to read.
-HWY_INLINE_VAR constexpr size_t kMaxZones = 128;
+// Maximum nesting of zones, chosen such that `PerWorker` is 512 bytes.
+HWY_INLINE_VAR constexpr size_t kMaxDepth = 28;
+// Upper bound on distinct registered zone names across a process (including
+// libraries such as hwy/io).
+HWY_INLINE_VAR constexpr size_t kMaxZones = 256;
 // Upper bound on global worker_idx across all pools. Note that fiber libraries
 // can spawn hundreds of threads. Turin has 128-192 cores.
 HWY_INLINE_VAR constexpr size_t kMaxWorkers = 256;
@@ -593,7 +594,7 @@ class PerWorker {
   }
 
  private:
-  // 40 bytes:
+  // 56 bytes:
   ZoneSet visited_zones_;  // Which `zones_` have been active on this worker.
   uint64_t depth_ = 0;     // Current nesting level for active zones.
   Overheads overheads_;
@@ -604,7 +605,7 @@ class PerWorker {
   uint64_t child_total_[1 + kMaxDepth] = {0};
 };
 // Enables shift rather than multiplication.
-static_assert(sizeof(PerWorker) == 256, "Wrong size");
+static_assert(sizeof(PerWorker) == 512, "Wrong size");
 
 }  // namespace profiler
 
