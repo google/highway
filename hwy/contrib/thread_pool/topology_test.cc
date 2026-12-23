@@ -26,6 +26,16 @@
 #include "hwy/tests/test_util-inl.h"
 #include "hwy/timer.h"
 
+#if HWY_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif  // HWY_OS_WIN
+
 namespace hwy {
 namespace {
 
@@ -133,6 +143,41 @@ TEST(TopologyTest, TestCaches) {
     CheckCache(caches[level], level);
   }
 }
+
+#if HWY_OS_WIN
+
+// Counts the cores sharing an L3 via another API. Their number cannot be
+// inferred from the number of LPs because the E-cores of hybrid CPUs may have
+// fewer LPs than the P-cores.
+TEST(TopologyTest, TestCoresSharingL3) {
+  const Cache* caches = DataCaches();
+  if (!caches || caches[3].size_kib == 0) return;
+  // `ProcessorMask` only covers the processor group of the current thread.
+  if (TotalLogicalProcessors() > 8 * sizeof(ULONG_PTR)) return;
+
+  DWORD bytes = 0;
+  HWY_ASSERT(!GetLogicalProcessorInformation(nullptr, &bytes));
+  std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> infos(
+      bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+  HWY_ASSERT(GetLogicalProcessorInformation(infos.data(), &bytes));
+
+  // There can be multiple L3, and `DataCaches` only describes one of them.
+  bool found = false;
+  for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION& l3 : infos) {
+    if (l3.Relationship != RelationCache || l3.Cache.Level != 3) continue;
+    if (l3.Cache.Type != CacheUnified && l3.Cache.Type != CacheData) continue;
+    size_t num_cores = 0;
+    for (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION& core : infos) {
+      num_cores += core.Relationship == RelationProcessorCore &&
+                   (core.ProcessorMask & l3.ProcessorMask) != 0;
+    }
+    fprintf(stderr, "L3 shared by %zu cores\n", num_cores);
+    found |= num_cores == caches[3].cores_sharing;
+  }
+  HWY_ASSERT(found);
+}
+
+#endif  // HWY_OS_WIN
 
 }  // namespace
 }  // namespace hwy

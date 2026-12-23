@@ -705,7 +705,6 @@ static size_t GroupCount(const NUMA_NODE_RELATIONSHIP& nn) {
 struct PerPackage {
   size_t clusters = 0;
   size_t cores = 0;
-  size_t max_lps_per_core = 0;
 };
 
 // Returns per-package vector and assigns LP.package to an index within it.
@@ -723,7 +722,7 @@ std::vector<PerPackage> AssignPackageIndices(std::vector<Topology::LP>& lps) {
   return std::vector<PerPackage>(package_idx);
 }
 
-// Sets LP.core and LP.smt and updates `PerPackage.cores/max_lps_per_core`.
+// Sets LP.core and LP.smt and updates `PerPackage.cores`.
 void AssignCoreSmtIndices(std::vector<Topology::LP>& lps,
                           std::vector<PerPackage>& per_package) {
   (void)ForEachSLPI(
@@ -740,9 +739,6 @@ void AssignCoreSmtIndices(std::vector<Topology::LP>& lps,
                    });
         HWY_ASSERT(pp != nullptr);
         ++pp->cores;
-        pp->max_lps_per_core =
-            HWY_MAX(pp->max_lps_per_core, NumBits(p.GroupCount, p.GroupMask));
-        HWY_ASSERT(pp->max_lps_per_core != 0);
       });
 }
 
@@ -1074,12 +1070,13 @@ bool InitCachesSysfs(Caches& caches) {
 #elif HWY_OS_WIN
 
 bool InitCachesWin(Caches& caches) {
-  std::vector<hwy::Topology::LP> lps(TotalLogicalProcessors());
-  std::vector<PerPackage> per_package = AssignPackageIndices(lps);
-  if (per_package.empty()) return false;
-  AssignCoreSmtIndices(lps, per_package);
+  // LPs of each core. A core is always within a single processor group.
+  std::vector<GROUP_AFFINITY> cores;
+  (void)ForEachSLPI(RelationProcessorCore, [&cores](const SLPI& info) {
+    cores.push_back(info.Processor.GroupMask[0]);
+  });
 
-  (void)ForEachSLPI(RelationCache, [&per_package, &caches](const SLPI& info) {
+  (void)ForEachSLPI(RelationCache, [&cores, &caches](const SLPI& info) {
     const CACHE_RELATIONSHIP& cr = info.Cache;
     if (cr.Type != CacheUnified && cr.Type != CacheData) return;
     if (1 <= cr.Level && cr.Level <= 3) {
@@ -1093,11 +1090,19 @@ bool InitCachesWin(Caches& caches) {
                             ? Cache::kMaxAssociativity
                             : cr.Associativity;
 
-      // How many cores share this cache?
-      size_t shared_with = NumBits(GroupCount(cr), cr.GroupMasks);
-      // Divide out hyperthreads. This core may have fewer than
-      // `max_lps_per_core`, hence round up.
-      shared_with = DivCeil(shared_with, per_package[0].max_lps_per_core);
+      // How many cores share this cache? Count the cores with any LP in it.
+      // Dividing its number of LPs by the LPs per core is not possible because
+      // that differs between the P- and E-cores of hybrid CPUs.
+      size_t shared_with = 0;
+      for (const GROUP_AFFINITY& core : cores) {
+        for (size_t i = 0; i < GroupCount(cr); ++i) {
+          if (cr.GroupMasks[i].Group == core.Group &&
+              (cr.GroupMasks[i].Mask & core.Mask) != 0) {
+            ++shared_with;
+            break;
+          }
+        }
+      }
       if (shared_with == 0) {
         HWY_WARN("no cores sharing L%u, setting to 1\n", cr.Level);
         shared_with = 1;
