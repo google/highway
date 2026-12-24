@@ -162,6 +162,113 @@ HWY_INLINE void EncodeBase64Block(D d, const uint8_t* HWY_RESTRICT input,
 #endif
 }
 
+#elif HWY_HAVE_SCALABLE ||                                  \
+    (HWY_IS_LITTLE_ENDIAN && HWY_TARGET != HWY_SCALAR &&   \
+     HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SSE2)
+
+// Maps sextets in [0..63] to RFC 4648 ASCII via a 16-entry offset LUT:
+//   [0..25]  -> lut[13] = +65 ('A'..'Z')
+//   [26..51] -> lut[0]  = +71 ('a'..'z')
+//   [52..61] -> lut[1..10] = -4 ('0'..'9')
+//   62       -> lut[11] = -19 ('+')
+//   63       -> lut[12] = -16 ('/')
+template <class D>
+HWY_INLINE VFromD<D> EncodeBase64SextetsToAscii(D d, VFromD<D> sextets) {
+  const RebindToSigned<D> di8;
+  HWY_ALIGN static constexpr uint8_t kOffsets[16] = {
+      71,
+      static_cast<uint8_t>(-4),  static_cast<uint8_t>(-4),
+      static_cast<uint8_t>(-4),  static_cast<uint8_t>(-4),
+      static_cast<uint8_t>(-4),  static_cast<uint8_t>(-4),
+      static_cast<uint8_t>(-4),  static_cast<uint8_t>(-4),
+      static_cast<uint8_t>(-4),  static_cast<uint8_t>(-4),
+      static_cast<uint8_t>(-19), static_cast<uint8_t>(-16),
+      65, 0, 0};
+  const auto sub51 = SaturatedSub(sextets, Set(d, uint8_t{51}));
+  // Sextets are in [0, 63] < 128, so signed byte compare emits single pcmpgtb.
+  const auto is_upper =
+      RebindMask(d, Lt(BitCast(di8, sextets), Set(di8, int8_t{26})));
+  const auto lut_idx = IfThenElse(is_upper, Set(d, uint8_t{13}), sub51);
+  return Add(sextets, TableLookupBytes(LoadDup128(d, kOffsets), lut_idx));
+}
+
+#if HWY_HAVE_SCALABLE
+template <class D>
+HWY_INLINE void EncodeBase64BlockScalable(D d,
+                                          const uint8_t* HWY_RESTRICT input,
+                                          char* HWY_RESTRICT output) {
+  VFromD<D> b0;
+  VFromD<D> b1;
+  VFromD<D> b2;
+  LoadInterleaved3(d, input, b0, b1, b2);
+
+  const auto mask63 = Set(d, uint8_t{63});
+  const auto s0 = ShiftRight<2>(b0);
+  const auto s1 = AndXor(mask63, ShiftLeft<4>(b0), ShiftRight<4>(b1));
+  const auto s2 = AndXor(mask63, ShiftLeft<2>(b1), ShiftRight<6>(b2));
+  const auto s3 = And(b2, mask63);
+
+  StoreInterleaved4(EncodeBase64SextetsToAscii(d, s0),
+                    EncodeBase64SextetsToAscii(d, s1),
+                    EncodeBase64SextetsToAscii(d, s2),
+                    EncodeBase64SextetsToAscii(d, s3), d,
+                    reinterpret_cast<uint8_t*>(output));
+}
+#else
+template <class D, HWY_IF_V_SIZE_D(D, 16)>
+HWY_INLINE VFromD<D> LoadBase64Input(D d, const uint8_t* HWY_RESTRICT input) {
+  return LoadU(d, input);
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_INLINE VFromD<D> LoadBase64Input(D d, const uint8_t* HWY_RESTRICT input) {
+  const Half<D> dh;
+  return Combine(d, LoadU(dh, input + 12), LoadU(dh, input));
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 64)>
+HWY_INLINE VFromD<D> LoadBase64Input(D d, const uint8_t* HWY_RESTRICT input) {
+  const Half<D> dh;
+  const Half<decltype(dh)> dq;
+  const auto lo = Combine(dh, LoadU(dq, input + 12), LoadU(dq, input));
+  const auto hi = Combine(dh, LoadU(dq, input + 36), LoadU(dq, input + 24));
+  return Combine(d, hi, lo);
+}
+
+// Portable Muła/Lemire 128-bit-lane-independent Base64 encoder: encodes
+// 3 * Lanes(d) / 4 input bytes to Lanes(d) output characters (requires at least
+// 3 * Lanes(d) / 4 + 4 readable input bytes).
+template <class D>
+HWY_INLINE void EncodeBase64BlockPortable(D d,
+                                          const uint8_t* HWY_RESTRICT input,
+                                          char* HWY_RESTRICT output) {
+  // Per-128b-block indices mapping 12 input bytes [b0..b11] into four 32-bit
+  // words [b1, b0, b2, b1], [b4, b3, b5, b4], ...
+  HWY_ALIGN static constexpr uint8_t kUnpack[16] = {
+      1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10};
+  const auto in_vec = LoadBase64Input(d, input);
+  const auto grouped = TableLookupBytes(in_vec, LoadDup128(d, kUnpack));
+
+  const Repartition<uint32_t, D> du32;
+  const Repartition<uint16_t, D> du16;
+
+  // Sextets a (bits 15..10 of lo u16) and c (bits 11..6 of hi u16) into
+  // bytes 0 and 2 via MulHigh; sextets b and d into bytes 1 and 3 via Mul.
+  const auto t0 =
+      And(BitCast(du32, grouped), Set(du32, uint32_t{0x0FC0FC00u}));
+  const auto t1 = MulHigh(BitCast(du16, t0),
+                          BitCast(du16, Set(du32, uint32_t{0x04000040u})));
+  const auto t2 =
+      And(BitCast(du32, grouped), Set(du32, uint32_t{0x003F03F0u}));
+  const auto t3 =
+      Mul(BitCast(du16, t2), BitCast(du16, Set(du32, uint32_t{0x01000010u})));
+  const auto sextets = BitCast(d, Or(t1, t3));
+
+  StoreU(EncodeBase64SextetsToAscii(d, sextets), d,
+         reinterpret_cast<uint8_t*>(output));
+}
+#endif  // HWY_HAVE_SCALABLE
+
 #endif  // NEON64 || HWY_TARGET <= HWY_AVX3_DL
 
 template <class D>
@@ -267,6 +374,140 @@ HWY_INLINE VFromD<D> DecodeBase64Block(D d, const char* HWY_RESTRICT input,
 #endif
 }
 
+#if !(HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON) && HWY_TARGET > HWY_AVX3_DL && \
+    (HWY_HAVE_SCALABLE ||                                                   \
+     (HWY_IS_LITTLE_ENDIAN && HWY_TARGET != HWY_SCALAR &&                   \
+      HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SSE2))
+
+// Muła/Lemire 3-LUT strict RFC 4648 validator and ASCII->sextet decoder.
+// Sets `invalid` to a vector whose lane is non-zero iff the input byte is
+// invalid (including '=', whitespace, and all bytes >= 0x80).
+template <class D>
+HWY_INLINE VFromD<D> DecodeBase64SextetsPortable(D d, VFromD<D> encoded,
+                                                 VFromD<D>& invalid) {
+  HWY_ALIGN static constexpr uint8_t kLutLo[16] = {
+      0x21, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+      0x22, 0x22, 0x24, 0x28, 0x30, 0x30, 0x30, 0x28};
+  HWY_ALIGN static constexpr uint8_t kLutHi[16] = {
+      0x20, 0x20, 0x17, 0x1C, 0x01, 0x18, 0x01, 0x18,
+      0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20};
+  HWY_ALIGN static constexpr uint8_t kLutRoll[16] = {
+      0,
+      16,
+      19,
+      4,
+      static_cast<uint8_t>(-65),
+      static_cast<uint8_t>(-65),
+      static_cast<uint8_t>(-71),
+      static_cast<uint8_t>(-71),
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0};
+
+  const auto lo_nib = And(encoded, Set(d, uint8_t{0x0F}));
+  const auto hi_nib = ShiftRight<4>(encoded);
+  invalid = And(TableLookupBytes(LoadDup128(d, kLutLo), lo_nib),
+                TableLookupBytes(LoadDup128(d, kLutHi), hi_nib));
+
+  // '/' (0x2F) and '+' (0x2B) share hi_nib == 2 with offsets +16 vs +19;
+  // adding 0xFF (-1) for '/' redirects it to kLutRoll[1].
+  const auto is_slash = VecFromMask(d, Eq(encoded, Set(d, uint8_t{'/'})));
+  const auto roll_idx = Add(hi_nib, is_slash);
+  return Add(encoded, TableLookupBytes(LoadDup128(d, kLutRoll), roll_idx));
+}
+
+#if HWY_HAVE_SCALABLE
+template <class D>
+HWY_INLINE VFromD<D> DecodeBase64BlockScalable(D d,
+                                               const char* HWY_RESTRICT input,
+                                               uint8_t* HWY_RESTRICT output) {
+  VFromD<D> encoded0;
+  VFromD<D> encoded1;
+  VFromD<D> encoded2;
+  VFromD<D> encoded3;
+  LoadInterleaved4(d, reinterpret_cast<const uint8_t*>(input), encoded0,
+                   encoded1, encoded2, encoded3);
+
+  VFromD<D> inv0;
+  VFromD<D> inv1;
+  VFromD<D> inv2;
+  VFromD<D> inv3;
+  const auto s0 = DecodeBase64SextetsPortable(d, encoded0, inv0);
+  const auto s1 = DecodeBase64SextetsPortable(d, encoded1, inv1);
+  const auto s2 = DecodeBase64SextetsPortable(d, encoded2, inv2);
+  const auto s3 = DecodeBase64SextetsPortable(d, encoded3, inv3);
+
+  const auto out0 = Or(ShiftLeft<2>(s0), ShiftRight<4>(s1));
+  const auto out1 = Or(ShiftLeft<4>(s1), ShiftRight<2>(s2));
+  const auto out2 = Or(ShiftLeft<6>(s2), s3);
+  StoreInterleaved3(out0, out1, out2, d, output);
+  return Or3(inv0, inv1, Or(inv2, inv3));
+}
+#else
+template <class D, HWY_IF_V_SIZE_D(D, 16)>
+HWY_INLINE void StoreBase64Decoded(D d, VFromD<D> packed,
+                                   uint8_t* HWY_RESTRICT output) {
+  StoreU(packed, d, output);
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_INLINE void StoreBase64Decoded(D /*d*/, VFromD<D> packed,
+                                   uint8_t* HWY_RESTRICT output) {
+  const Half<D> dh;
+  StoreU(LowerHalf(dh, packed), dh, output);
+  StoreU(UpperHalf(dh, packed), dh, output + 12);
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 64)>
+HWY_INLINE void StoreBase64Decoded(D /*d*/, VFromD<D> packed,
+                                   uint8_t* HWY_RESTRICT output) {
+  const Half<D> dh;
+  const Half<decltype(dh)> dq;
+  const auto lo = LowerHalf(dh, packed);
+  const auto hi = UpperHalf(dh, packed);
+  StoreU(LowerHalf(dq, lo), dq, output);
+  StoreU(UpperHalf(dq, lo), dq, output + 12);
+  StoreU(LowerHalf(dq, hi), dq, output + 24);
+  StoreU(UpperHalf(dq, hi), dq, output + 36);
+}
+
+// Decodes Lanes(d) contiguous input characters to 3 * Lanes(d) / 4 output bytes
+// (writes 4 trailing scratch bytes past the final 12-byte lane, so callers must
+// ensure output has >= 3 * Lanes(d) / 4 + 4 writable bytes).
+template <class D>
+HWY_INLINE VFromD<D> DecodeBase64BlockPortable(D d,
+                                               const char* HWY_RESTRICT input,
+                                               uint8_t* HWY_RESTRICT output) {
+  const auto encoded = LoadU(d, reinterpret_cast<const uint8_t*>(input));
+  VFromD<D> invalid;
+  const auto sextets = DecodeBase64SextetsPortable(d, encoded, invalid);
+
+  const Repartition<int16_t, D> di16;
+  const Repartition<int32_t, D> di32;
+  const Rebind<int8_t, D> di8;
+  const auto mul_ab =
+      BitCast(di8, Set(di32, static_cast<int32_t>(0x01400140)));
+  const auto merged16 = SatWidenMulPairwiseAdd(di16, sextets, mul_ab);
+  const auto mul_pairs =
+      BitCast(di16, Set(di32, static_cast<int32_t>(0x00011000)));
+  const auto merged32 = WidenMulPairwiseAdd(di32, merged16, mul_pairs);
+
+  HWY_ALIGN static constexpr uint8_t kPack128[16] = {
+      2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0};
+  const auto packed =
+      TableLookupBytes(BitCast(d, merged32), LoadDup128(d, kPack128));
+  StoreBase64Decoded(d, packed, output);
+  return invalid;
+}
+#endif  // HWY_HAVE_SCALABLE
+
+#endif  // portable Muła/Lemire Base64Decode
+
 }  // namespace detail
 
 // Returns the number of output bytes required to encode `input_size` bytes.
@@ -315,6 +556,28 @@ HWY_INLINE size_t Base64Encode(const uint8_t* HWY_RESTRICT input,
     detail::EncodeBase64Block(d, input + in, output + out);
   }
 #endif
+#elif HWY_HAVE_SCALABLE
+  const ScalableTag<uint8_t> d;
+  const size_t lanes = Lanes(d);
+  if (lanes >= 16) {
+    const size_t input_block = 3 * lanes;
+    const size_t output_block = 4 * lanes;
+    for (; input_size - in >= input_block;
+         in += input_block, out += output_block) {
+      detail::EncodeBase64BlockScalable(d, input + in, output + out);
+    }
+  }
+#elif HWY_IS_LITTLE_ENDIAN && HWY_TARGET != HWY_SCALAR && \
+    HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SSE2
+  const ScalableTag<uint8_t> d;
+  const size_t output_block = Lanes(d);
+  const size_t input_block = 3 * (output_block / 4);
+  if (output_block >= 16 && input_size >= input_block + 4) {
+    for (; in <= input_size - (input_block + 4);
+         in += input_block, out += output_block) {
+      detail::EncodeBase64BlockPortable(d, input + in, output + out);
+    }
+  }
 #endif
   if (input_size >= 3) {
     for (; in <= input_size - 3; in += 3, out += 4) {
@@ -340,6 +603,7 @@ HWY_INLINE bool Base64Decode(const char* HWY_RESTRICT input,
 
   size_t in = 0;
   size_t out = 0;
+#if (HWY_ARCH_ARM_A64 && HWY_TARGET_IS_NEON) || HWY_TARGET <= HWY_AVX3_DL
   const ScalableTag<uint8_t> d;
   if (CanLookup64(d)) {
     const size_t lanes = Lanes(d);
@@ -390,6 +654,90 @@ HWY_INLINE bool Base64Decode(const char* HWY_RESTRICT input,
       }
     }
   }
+#elif HWY_HAVE_SCALABLE
+  const ScalableTag<uint8_t> d;
+  const size_t lanes = Lanes(d);
+  if (lanes >= 16) {
+    const size_t input_block = 4 * lanes;
+    const size_t output_block = 3 * lanes;
+    size_t simd_end = input_size - input_size % input_block;
+    if (simd_end == input_size && input_size >= input_block &&
+        (input[input_size - 2] == '=' || input[input_size - 1] == '=')) {
+      simd_end -= input_block;
+    }
+
+    const size_t batch_input = 4 * input_block;
+    const size_t batch_output = 4 * output_block;
+    if (simd_end >= batch_input) {
+      for (; in <= simd_end - batch_input;
+           in += batch_input, out += batch_output) {
+        const auto invalid0 =
+            detail::DecodeBase64BlockScalable(d, input + in, output + out);
+        const auto invalid1 = detail::DecodeBase64BlockScalable(
+            d, input + in + input_block, output + out + output_block);
+        const auto invalid2 = detail::DecodeBase64BlockScalable(
+            d, input + in + 2 * input_block, output + out + 2 * output_block);
+        const auto invalid3 = detail::DecodeBase64BlockScalable(
+            d, input + in + 3 * input_block, output + out + 3 * output_block);
+        const auto invalid = Or3(invalid0, invalid1, Or(invalid2, invalid3));
+        if (HWY_UNLIKELY(!AllTrue(d, Eq(invalid, Zero(d))))) {
+          return false;
+        }
+      }
+    }
+    if (simd_end >= input_block) {
+      for (; in <= simd_end - input_block;
+           in += input_block, out += output_block) {
+        const auto invalid =
+            detail::DecodeBase64BlockScalable(d, input + in, output + out);
+        if (HWY_UNLIKELY(!AllTrue(d, Eq(invalid, Zero(d))))) {
+          return false;
+        }
+      }
+    }
+  }
+#elif HWY_IS_LITTLE_ENDIAN && HWY_TARGET != HWY_SCALAR && \
+    HWY_TARGET != HWY_EMU128 && HWY_TARGET != HWY_SSE2
+  const ScalableTag<uint8_t> d;
+  const size_t lanes = Lanes(d);
+  const size_t input_block = lanes;
+  const size_t output_block = 3 * (lanes / 4);
+  // Leaving at least 8 input bytes (6 output bytes >= 4) ensures both that the
+  // trailing 16-byte StoreU stays in bounds and that any '=' padding is left
+  // to the scalar tail.
+  if (lanes >= 16 && input_size >= input_block + 8) {
+    const size_t simd_end = ((input_size - 8) / input_block) * input_block;
+    const size_t batch_input = 4 * input_block;
+    const size_t batch_output = 4 * output_block;
+    if (simd_end >= batch_input) {
+      for (; in <= simd_end - batch_input;
+           in += batch_input, out += batch_output) {
+        const auto invalid0 =
+            detail::DecodeBase64BlockPortable(d, input + in, output + out);
+        const auto invalid1 = detail::DecodeBase64BlockPortable(
+            d, input + in + input_block, output + out + output_block);
+        const auto invalid2 = detail::DecodeBase64BlockPortable(
+            d, input + in + 2 * input_block, output + out + 2 * output_block);
+        const auto invalid3 = detail::DecodeBase64BlockPortable(
+            d, input + in + 3 * input_block, output + out + 3 * output_block);
+        const auto invalid = Or3(invalid0, invalid1, Or(invalid2, invalid3));
+        if (HWY_UNLIKELY(!AllTrue(d, Eq(invalid, Zero(d))))) {
+          return false;
+        }
+      }
+    }
+    if (simd_end >= input_block) {
+      for (; in <= simd_end - input_block;
+           in += input_block, out += output_block) {
+        const auto invalid =
+            detail::DecodeBase64BlockPortable(d, input + in, output + out);
+        if (HWY_UNLIKELY(!AllTrue(d, Eq(invalid, Zero(d))))) {
+          return false;
+        }
+      }
+    }
+  }
+#endif
 
   for (; in < input_size; in += 4) {
     const bool is_last = in + 4 == input_size;
