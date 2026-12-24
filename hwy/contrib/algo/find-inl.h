@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hwy/contrib/algo/is_sorted-inl.h"
 #include "hwy/highway.h"
 
 HWY_BEFORE_NAMESPACE();
@@ -159,9 +160,10 @@ size_t FindLast(D d, T value, const T* HWY_RESTRICT in, size_t count) {
   return FindLastIf(d, in, count, equal);
 }
 
-// AnyOf/AllOf/NoneOf unroll 4x, matching AllUnique below rather than the 2x in
-// Find/FindIf: none of them needs the position of a match, so an iteration is
-// just the loads, the predicate and one mask test, with no loop-carried state.
+// AnyOf/AllOf/NoneOf unroll 4x, matching Unique/EqualSpan below rather than the
+// 2x in Find/FindIf: none of them needs the position of a match, so an
+// iteration is just the loads, the predicate and one mask test, with no
+// loop-carried state.
 
 // Returns true if `func(d, vec)` is true for at least one element of
 // `in[0, count)`, like std::any_of. Returns false if `count` is 0. Stops
@@ -323,60 +325,18 @@ size_t Unique(D d, T* HWY_RESTRICT in, size_t count) {
   return num;
 }
 
-// Returns true if all elements in sorted `in[0, count)` are unique (no
-// consecutive duplicates). Requires sorted/grouped input. Unlike Unique(),
-// this does not modify the array and returns false immediately on the first
-// duplicate found. Works for integer types.
-template <class D, typename T = TFromD<D>, HWY_IF_NOT_FLOAT(T)>
+// Returns true if `in[0, count)` contains no two equal neighbors. This implies
+// all elements are unique only if the input is sorted/grouped, i.e. equal
+// values are adjacent; otherwise the result may be true despite duplicates.
+// Unlike Unique(), this does not modify the array and returns false immediately
+// on the first duplicate found. Works for integer and floating-point types; as
+// with `Eq`, NaN is not equal to anything, including another NaN.
+template <class D, typename T = TFromD<D>>
 bool AllUnique(D d, const T* HWY_RESTRICT in, size_t count) {
-  if (HWY_UNLIKELY(count <= 1)) return true;
-
-  HWY_LANES_CONSTEXPR size_t N = Lanes(d);
-
-  // Initialize to bitwise complement of in[0] to guarantee in[0] != prev_last.
-  Vec<D> prev_last =
-      Set(d, static_cast<T>(~static_cast<MakeUnsigned<T>>(in[0])));
-
-  size_t i = 0;
-
-  for (; i + 4 * N <= count; i += 4 * N) {
-    const Vec<D> v1 = LoadU(d, in + i);
-    const Vec<D> v2 = LoadU(d, in + i + N);
-    const Vec<D> v3 = LoadU(d, in + i + 2 * N);
-    const Vec<D> v4 = LoadU(d, in + i + 3 * N);
-    // Shift v up by 1 lane and insert prev_last. If v is [a, b, c, d], then
-    // prev is [prev_last, a, b, c].
-    const Vec<D> prev1 = SlideUpLanesOr(prev_last, d, v1, 1);
-    prev_last = SlideDownLanes(d, v1, N - 1);
-    const Vec<D> prev2 = SlideUpLanesOr(prev_last, d, v2, 1);
-    prev_last = SlideDownLanes(d, v2, N - 1);
-    const Vec<D> prev3 = SlideUpLanesOr(prev_last, d, v3, 1);
-    prev_last = SlideDownLanes(d, v3, N - 1);
-    const Vec<D> prev4 = SlideUpLanesOr(prev_last, d, v4, 1);
-    prev_last = SlideDownLanes(d, v4, N - 1);
-    // Any lane where v == prev is a consecutive duplicate.
-    const Mask<D> not_unique1 = Eq(v1, prev1);
-    const Mask<D> not_unique2 = Eq(v2, prev2);
-    const Mask<D> not_unique3 = Eq(v3, prev3);
-    const Mask<D> not_unique4 = Eq(v4, prev4);
-    if (HWY_UNLIKELY(!AllFalse(d, Or(Or(not_unique1, not_unique2), Or(not_unique3, not_unique4))))) return false;
-  }
-  for (; i + N <= count; i += N) {
-    const Vec<D> v = LoadU(d, in + i);
-    const Vec<D> prev = SlideUpLanesOr(prev_last, d, v, 1);
-    if (HWY_UNLIKELY(!AllFalse(d, Eq(v, prev)))) return false;
-    prev_last = SlideDownLanes(d, v, N - 1);
-  }
-
-  const size_t remaining = count - i;
-  if (remaining != 0) {
-    const Mask<D> mask = FirstN(d, remaining);
-    const Vec<D> v = LoadN(d, in + i, remaining);
-    const Vec<D> prev = SlideUpLanesOr(prev_last, d, v, 1);
-    if (!AllFalse(d, MaskedEq(mask, v, prev))) return false;
-  }
-
-  return true;
+  // Not an ordering, but IsSorted only depends on `comp` of adjacent pairs.
+  const auto equal = [](const auto /*d*/, const auto a, const auto b)
+                         HWY_ATTR { return Eq(a, b); };
+  return IsSorted(d, in, count, equal);
 }
 
 // Returns true if `a[0, count)` and `b[0, count)` are equal element-wise, like

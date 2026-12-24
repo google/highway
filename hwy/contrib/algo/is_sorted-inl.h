@@ -51,6 +51,10 @@ struct IsSortedLess {
 // For example, passing a comparator that returns `Gt(a, b)` checks for
 // non-increasing (descending) order. A range of fewer than two elements is
 // trivially sorted.
+//
+// `comp` need not be irreflexive, nor an ordering at all: the result depends
+// only on `comp` of the adjacent pairs (in[i + 1], in[i]), in that argument
+// order. Any lanes beyond the last pair are ignored. AllUnique relies on this.
 template <class D, class Comp, typename T = TFromD<D>>
 bool IsSorted(D d, const T* HWY_RESTRICT in, size_t count, const Comp& comp) {
   if (count < 2) return true;
@@ -106,11 +110,12 @@ bool IsSorted(D d, const T* HWY_RESTRICT in, size_t count, const Comp& comp) {
       const Mask<D> bad = comp(d, LoadU(d, in + last + 1), LoadU(d, in + last));
       if (HWY_UNLIKELY(!AllFalse(d, bad))) return false;
     } else {
-      // LoadN zero-pads the upper lanes; mask them out so that the result only
-      // depends on the `num_pairs` valid pairs, whatever `comp` may be.
+      // `count <= N`, so a single LoadN (expensive before AVX-512) covers all
+      // elements. Mask out the upper lanes so that the result only depends on
+      // the `num_pairs` valid pairs, whatever `comp` may be.
+      const Vec<D> v = LoadN(d, in, count);
       const Mask<D> valid = FirstN(d, num_pairs);
-      const Mask<D> bad =
-          comp(d, LoadN(d, in + 1, num_pairs), LoadN(d, in, num_pairs));
+      const Mask<D> bad = comp(d, Slide1Down(d, v), v);
       if (!AllFalse(d, And(valid, bad))) return false;
     }
   }

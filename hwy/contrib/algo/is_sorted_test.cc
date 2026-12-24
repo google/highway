@@ -139,14 +139,11 @@ struct TestIsSorted {
     // block-boundary and last-pair positions, plus one random position.
     if (count >= 2) {
       const size_t N = Lanes(d);
-      const size_t positions[8] = {0,
-                                   N - 1,
-                                   N,
-                                   2 * N - 1,
-                                   2 * N,
-                                   count / 2,
-                                   count - 2,
-                                   static_cast<size_t>(rng()) % (count - 1)};
+      const size_t positions[8] = {
+          0,         N - 1,
+          N,         2 * N - 1,
+          2 * N,     count / 2,
+          count - 2, static_cast<size_t>(rng()) % (count - 1)};
       for (size_t pos : positions) {
         if (pos > count - 2) continue;
         in[pos] = ConvertScalarTo<T>(2.0);
@@ -187,14 +184,11 @@ struct TestIsSortedComp {
     // Deterministically cover block-boundary and last-pair positions.
     if (count >= 2) {
       const size_t N = Lanes(d);
-      const size_t positions[8] = {0,
-                                   N - 1,
-                                   N,
-                                   2 * N - 1,
-                                   2 * N,
-                                   count / 2,
-                                   count - 2,
-                                   static_cast<size_t>(rng()) % (count - 1)};
+      const size_t positions[8] = {
+          0,         N - 1,
+          N,         2 * N - 1,
+          2 * N,     count / 2,
+          count - 2, static_cast<size_t>(rng()) % (count - 1)};
       for (size_t pos : positions) {
         if (pos > count - 2) continue;
         in[pos] = ConvertScalarTo<T>(0.0);
@@ -206,12 +200,42 @@ struct TestIsSortedComp {
   }
 };
 
+// `comp` may be reflexive, hence true for the zero-padded lanes of LoadN, which
+// must be ignored. Eq checks that no two neighbors are equal.
+struct TestIsSortedReflexiveComp {
+  template <class D>
+  void operator()(D d, size_t count, size_t misalign, RandomState& /*rng*/) {
+    using T = TFromD<D>;
+    const auto equal = [](const auto /*d*/, const auto a, const auto b)
+                           HWY_ATTR { return Eq(a, b); };
+
+    AlignedPtr<T> storage = AllocateAligned<T>(HWY_MAX(1, misalign + count));
+    HWY_ASSERT(storage);
+    T* in = storage.get() + misalign;
+    for (size_t i = 0; i < count; ++i) {
+      in[i] = ConvertScalarTo<T>(i & 1);
+    }
+    Check(d, count, misalign, true, IsSorted(d, in, count, equal),
+          "alternating");
+
+    if (count < 2) return;
+    in[count - 1] = in[count - 2];
+    Check(d, count, misalign, false, IsSorted(d, in, count, equal),
+          "last pair equal");
+  }
+};
+
 void TestAllIsSorted() {
   ForAllTypes(ForPartialVectors<ForeachCountAndMisalign<TestIsSorted>>());
 }
 
 void TestAllIsSortedComp() {
   ForAllTypes(ForPartialVectors<ForeachCountAndMisalign<TestIsSortedComp>>());
+}
+
+void TestAllIsSortedReflexiveComp() {
+  ForAllTypes(
+      ForPartialVectors<ForeachCountAndMisalign<TestIsSortedReflexiveComp>>());
 }
 
 }  // namespace
@@ -226,6 +250,7 @@ namespace {
 HWY_BEFORE_TEST(IsSortedTest);
 HWY_EXPORT_AND_TEST_P(IsSortedTest, TestAllIsSorted);
 HWY_EXPORT_AND_TEST_P(IsSortedTest, TestAllIsSortedComp);
+HWY_EXPORT_AND_TEST_P(IsSortedTest, TestAllIsSortedReflexiveComp);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy
