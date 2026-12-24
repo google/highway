@@ -1828,15 +1828,160 @@ HWY_NOINLINE V CallAcos(const D d, VecArg<V> x) {
   return Acos(d, x);
 }
 
+namespace impl {
+
+// Prevents -ffast-math / -fassociative-math from reassociating compensated
+// additions (hi + (z + lo) and u + corr) that preserve <= 1 ULP accuracy.
+template <class V>
+HWY_INLINE V AcoshStrictAdd(const V a, const V b) {
+#if !HWY_HAVE_SCALABLE && \
+    (defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__) || \
+     defined(_M_FP_FAST))
+  volatile V va = a;
+  return Add(static_cast<V>(va), b);
+#else
+  return Add(a, b);
+#endif
+}
+
+// In-register 8-entry lookup for (1/c_i, log_hi_i, log_lo_i) on m in [1, 2).
+template <class D, class V = VFromD<D>, class VI = VFromD<RebindToSigned<D>>>
+HWY_INLINE void AcoshLookup8Triple(const D d, const VI idx,
+                                   V& HWY_RESTRICT invc,
+                                   V& HWY_RESTRICT l_hi,
+                                   V& HWY_RESTRICT l_lo) {
+  HWY_ALIGN static constexpr float kInvC[8] = {
+      9.411764741e-01f, 8.421052694e-01f, 7.619047761e-01f, 6.956521869e-01f,
+      6.399999857e-01f, 5.925925970e-01f, 5.517241359e-01f, 5.161290169e-01f};
+  HWY_ALIGN static constexpr float kLogHi[8] = {
+      +6.060791016e-02f, +1.718750000e-01f, +2.719116211e-01f,
+      +3.629150391e-01f, +4.462890625e-01f, +5.232543945e-01f,
+      +5.947265625e-01f, +6.613769531e-01f};
+  HWY_ALIGN static constexpr float kLogLo[8] = {
+      +1.670793426e-05f, -2.475052315e-05f, +2.207576290e-05f,
+      -9.563999811e-06f, -1.937519755e-06f, -6.258217127e-06f,
+      -1.945102849e-05f, +2.155892253e-05f};
+
+  HWY_IF_CONSTEXPR(CanLookup8(d)) {
+    invc = Lookup8(d, kInvC, idx);
+    l_hi = Lookup8(d, kLogHi, idx);
+    l_lo = Lookup8(d, kLogLo, idx);
+  } else {
+    invc = GatherIndex(d, kInvC, idx);
+    l_hi = GatherIndex(d, kLogHi, idx);
+    l_lo = GatherIndex(d, kLogLo, idx);
+  }
+}
+
+}  // namespace impl
+
+/**
+ * Highway SIMD version of std::acosh(x) for float32.
+ *
+ * Valid Lane Types: float32
+ *        Max Error: 1 ULP (with FMA), 2 ULP (without FMA)
+ *      Valid Range: float32[1, +FLT_MAX]
+ * @return hyperbolic arc cosine of 'x'
+ */
+template <class D, class V = VFromD<D>, HWY_IF_F32_D(D)>
+HWY_INLINE V Acosh(const D d, V x) {
+  const RebindToSigned<D> di;
+  const RebindToUnsigned<D> du;
+  using VI = VFromD<decltype(di)>;
+  using VU = VFromD<decltype(du)>;
+
+  const V kOne = Set(d, 1.0f);
+  const V kTwo = Set(d, 2.0f);
+  const V kNegOne = Set(d, -1.0f);
+  const V kHalf = Set(d, 0.5f);
+  const V kLargeThresh = Set(d, 8192.0f);
+
+  const V kNear1K0 = Set(d, -8.333330938e-02f);
+  const V kNear1K1 = Set(d, +1.874933414e-02f);
+  const V kNear1K2 = Set(d, -5.574177088e-03f);
+  const V kNear1K3 = Set(d, +1.871471798e-03f);
+  const V kNear1K4 = Set(d, -6.323617376e-04f);
+  const V kNear1K5 = Set(d, +1.758860576e-04f);
+  const V kNear1K6 = Set(d, -2.698452633e-05f);
+
+  const V kLut8C3 = Set(d, +3.333323002e-01f);
+  const V kLut8C4 = Set(d, -2.505171597e-01f);
+  const V kLut8C5 = Set(d, +2.007917911e-01f);
+  const V kNegHalf = Set(d, -0.5f);
+
+  const V kLn2Hi = Set(d, 0.693145751953125f);
+  const V kLn2Lo = Set(d, 1.428606765330187045e-6f);
+
+  const auto is_near = Lt(x, kTwo);
+  const auto is_large = Ge(x, kLargeThresh);
+
+  const V t = Sub(x, kOne);
+  const V a = Add(t, t);
+  const V r = MulAdd(x, x, kNegOne);
+  const V sqrt_arg = IfThenElse(is_near, a, r);
+
+  const V u = Sqrt(sqrt_arg);
+  const V h0 = Mul(kHalf, ApproximateReciprocalSqrt(a));
+
+  const V t2 = Mul(t, t);
+  V pe = MulAdd(kNear1K6, t2, kNear1K4);
+  V po = MulAdd(kNear1K5, t2, kNear1K3);
+  pe = MulAdd(pe, t2, kNear1K2);
+  po = MulAdd(po, t2, kNear1K1);
+  pe = MulAdd(pe, t2, kNear1K0);
+  const V qn = MulAdd(po, t, pe);
+
+  const V ru = NegMulAdd(u, u, a);
+  const V ut = Mul(u, t);
+  const V corr = MulAdd(ut, qn, Mul(h0, ru));
+  const V res_near = impl::AcoshStrictAdd(u, corr);
+
+  const V arg_log = IfThenElse(is_large, x, Add(x, u));
+  const VU ai = BitCast(du, arg_log);
+
+  const VI e_raw = Sub(BitCast(di, ShiftRight<23>(ai)), Set(di, 127));
+  const VI e_int = Add(e_raw, IfThenElseZero(RebindMask(di, is_large), Set(di, 1)));
+  const V ef = ConvertTo(d, e_int);
+
+  const VI idx = And(BitCast(di, ShiftRight<20>(ai)), Set(di, 7));
+  const VU mi = Or(And(ai, Set(du, 0x007fffffu)), Set(du, 0x3f800000u));
+  const V m = BitCast(d, mi);
+
+  V invc, l_hi, l_lo;
+  impl::AcoshLookup8Triple(d, idx, invc, l_hi, l_lo);
+
+  const V z = MulAdd(m, invc, kNegOne);
+  const V z2 = Mul(z, z);
+  V q = MulAdd(kLut8C5, z, kLut8C4);
+  q = MulAdd(q, z, kLut8C3);
+  q = MulAdd(q, z, kNegHalf);
+
+  const V lo = MulAdd(z2, q, MulAdd(ef, kLn2Lo, l_lo));
+  const V hi = MulAdd(ef, kLn2Hi, l_hi);
+  const V res_gen = impl::AcoshStrictAdd(hi, Add(z, lo));
+
+  V res = IfThenElse(is_near, res_near, res_gen);
+
+  const VI xi = BitCast(di, x);
+  const auto is_one = RebindMask(d, Eq(xi, Set(di, 0x3f800000)));
+  const auto is_inf = RebindMask(d, Eq(xi, Set(di, 0x7f800000)));
+  const auto is_bad = Not(Ge(x, kOne));
+
+  res = IfThenZeroElse(is_one, res);
+  res = IfThenElse(is_inf, x, res);
+  res = IfThenElse(is_bad, NaN(d), res);
+  return res;
+}
+
 /**
  * Highway SIMD version of std::acosh(x).
  *
- * Valid Lane Types: float32, float64
+ * Valid Lane Types: float64
  *        Max Error: ULP = 3
- *      Valid Range: float32[1, +FLT_MAX], float64[1, +DBL_MAX]
+ *      Valid Range: float64[1, +DBL_MAX]
  * @return hyperbolic arc cosine of 'x'
  */
-template <class D, class V, HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
+template <class D, class V, HWY_IF_F64_D(D)>
 HWY_INLINE V Acosh(const D d, V x) {
   using T = TFromD<D>;
 
