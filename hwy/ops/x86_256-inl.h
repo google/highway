@@ -8513,18 +8513,46 @@ HWY_API Vec128<uint8_t, 8> U8FromU32(const Vec256<uint32_t> v) {
 
 // ------------------------------ Truncations
 
+#if HWY_TARGET <= HWY_AVX3
+
+template <class D, HWY_IF_V_SIZE_D(D, 4), HWY_IF_U8_D(D)>
+HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint64_t> v) {
+  return VFromD<D>{_mm256_cvtepi64_epi8(v.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 8), HWY_IF_U16_D(D)>
+HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint64_t> v) {
+  return VFromD<D>{_mm256_cvtepi64_epi16(v.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U32_D(D)>
+HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint64_t> v) {
+  return VFromD<D>{_mm256_cvtepi64_epi32(v.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 8), HWY_IF_U8_D(D)>
+HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint32_t> v) {
+  return VFromD<D>{_mm256_cvtepi32_epi8(v.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U16_D(D)>
+HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint32_t> v) {
+  return VFromD<D>{_mm256_cvtepi32_epi16(v.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 16), HWY_IF_U8_D(D)>
+HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint16_t> v) {
+  return VFromD<D>{_mm256_cvtepi16_epi8(v.raw)};
+}
+
+#else  // AVX2
+
 namespace detail {
 
 // LO and HI each hold four indices of bytes within a 128-bit block.
 template <uint32_t LO, uint32_t HI, typename T>
 HWY_INLINE Vec128<uint32_t> LookupAndConcatHalves(Vec256<T> v) {
   const Full256<uint32_t> d32;
-
-#if HWY_TARGET <= HWY_AVX3_DL
-  alignas(32) static constexpr uint32_t kMap[8] = {
-      LO, HI, 0x10101010 + LO, 0x10101010 + HI, 0, 0, 0, 0};
-  const auto result = _mm256_permutexvar_epi8(Load(d32, kMap).raw, v.raw);
-#else
   alignas(32) static constexpr uint32_t kMap[8] = {LO,  HI,  ~0u, ~0u,
                                                    ~0u, ~0u, LO,  HI};
   const auto quad = TableLookupBytes(v, Load(d32, kMap));
@@ -8533,8 +8561,6 @@ HWY_INLINE Vec128<uint32_t> LookupAndConcatHalves(Vec256<T> v) {
   // const auto lo = LowerHalf(quad);
   // const auto hi = UpperHalf(Half<decltype(d32)>(), quad);
   // const auto result = lo | hi;
-#endif
-
   return Vec128<uint32_t>{_mm256_castsi256_si128(result)};
 }
 
@@ -8542,13 +8568,6 @@ HWY_INLINE Vec128<uint32_t> LookupAndConcatHalves(Vec256<T> v) {
 template <uint16_t LO, uint16_t HI, typename T>
 HWY_INLINE Vec128<uint32_t, 2> LookupAndConcatQuarters(Vec256<T> v) {
   const Full256<uint16_t> d16;
-
-#if HWY_TARGET <= HWY_AVX3_DL
-  alignas(32) static constexpr uint16_t kMap[16] = {
-      LO, HI, 0x1010 + LO, 0x1010 + HI, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-  const auto result = _mm256_permutexvar_epi8(Load(d16, kMap).raw, v.raw);
-  return LowerHalf(Vec128<uint32_t>{_mm256_castsi256_si128(result)});
-#else
   constexpr uint16_t ff = static_cast<uint16_t>(~0u);
   alignas(32) static constexpr uint16_t kMap[16] = {
       LO, ff, HI, ff, ff, ff, ff, ff, ff, ff, ff, ff, LO, ff, HI, ff};
@@ -8556,7 +8575,6 @@ HWY_INLINE Vec128<uint32_t, 2> LookupAndConcatQuarters(Vec256<T> v) {
   const auto mixed = _mm256_permute4x64_epi64(quad.raw, 0xCC);
   const auto half = _mm256_castsi256_si128(mixed);
   return LowerHalf(Vec128<uint32_t>{_mm_packus_epi32(half, half)});
-#endif
 }
 
 }  // namespace detail
@@ -8564,12 +8582,6 @@ HWY_INLINE Vec128<uint32_t, 2> LookupAndConcatQuarters(Vec256<T> v) {
 template <class D, HWY_IF_V_SIZE_D(D, 4), HWY_IF_U8_D(D)>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint64_t> v) {
   const Full256<uint32_t> d32;
-#if HWY_TARGET <= HWY_AVX3_DL
-  alignas(32) static constexpr uint32_t kMap[8] = {0x18100800u, 0, 0, 0,
-                                                   0,           0, 0, 0};
-  const auto result = _mm256_permutexvar_epi8(Load(d32, kMap).raw, v.raw);
-  return LowerHalf(LowerHalf(LowerHalf(Vec256<uint8_t>{result})));
-#else
   alignas(32) static constexpr uint32_t kMap[8] = {0xFFFF0800u, ~0u, ~0u, ~0u,
                                                    0x0800FFFFu, ~0u, ~0u, ~0u};
   const auto quad = TableLookupBytes(v, Load(d32, kMap));
@@ -8577,7 +8589,6 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint64_t> v) {
   const auto hi = UpperHalf(Half<decltype(d32)>(), quad);
   const auto result = lo | hi;
   return LowerHalf(LowerHalf(Vec128<uint8_t>{result.raw}));
-#endif
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 8), HWY_IF_U16_D(D)>
@@ -8612,6 +8623,8 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, Vec256<uint16_t> v) {
   const auto full = detail::LookupAndConcatHalves<0x06040200, 0x0E0C0A08>(v);
   return VFromD<D>{full.raw};
 }
+
+#endif  // HWY_TARGET <= HWY_AVX3
 
 // ------------------------------ Integer <=> fp (ShiftRight, OddEven)
 
@@ -9473,6 +9486,13 @@ HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
     mask_bits &= (1ull << kN) - 1;
   }
 
+  return detail::LoadMaskBits256<TFromD<D>>(mask_bits);
+}
+
+// ------------------------------ MaskFromBits
+
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_API MFromD<D> MaskFromBits(D /* tag */, uint64_t mask_bits) {
   return detail::LoadMaskBits256<TFromD<D>>(mask_bits);
 }
 

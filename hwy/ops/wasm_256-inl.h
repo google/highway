@@ -2044,6 +2044,16 @@ HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
 }
 
 template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_API MFromD<D> MaskFromBits(D d, uint64_t mask_bits) {
+  const Half<decltype(d)> dh;
+  constexpr size_t kBitsPerHalf = 16 / sizeof(TFromD<D>);
+  MFromD<D> ret;
+  ret.m0 = MaskFromBits(dh, mask_bits);
+  ret.m1 = MaskFromBits(dh, mask_bits >> kBitsPerHalf);
+  return ret;
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
 HWY_API MFromD<D> Dup128MaskFromMaskBits(D d, unsigned mask_bits) {
   const Half<decltype(d)> dh;
   MFromD<D> ret;

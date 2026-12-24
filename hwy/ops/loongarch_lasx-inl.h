@@ -3928,6 +3928,13 @@ HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
   return detail::LoadMaskBits256<TFromD<D>>(mask_bits);
 }
 
+// ------------------------------ MaskFromBits
+
+template <class D, HWY_IF_V_SIZE_D(D, 32)>
+HWY_API MFromD<D> MaskFromBits(D /* tag */, uint64_t mask_bits) {
+  return detail::LoadMaskBits256<TFromD<D>>(mask_bits);
+}
+
 // ------------------------------ BitsFromMask
 
 template <class D, HWY_IF_T_SIZE_D(D, 1), HWY_IF_V_SIZE_D(D, 32)>

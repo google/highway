@@ -5241,6 +5241,17 @@ HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
   return detail::LoadMaskBitsImpl(d, mask_bits);
 }
 
+// ------------------------------ MaskFromBits
+
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API MFromD<D> MaskFromBits(D d, uint64_t mask_bits) {
+  constexpr size_t kN = MaxLanes(d);
+  HWY_IF_CONSTEXPR(kN * sizeof(TFromD<D>) < 16) {
+    mask_bits &= (uint64_t{1} << kN) - 1;
+  }
+  return detail::LoadMaskBitsImpl(d, mask_bits);
+}
+
 // ------------------------------ Dup128MaskFromMaskBits
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
