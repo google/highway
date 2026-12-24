@@ -301,6 +301,9 @@ struct TestUnique {
     auto end = std::unique(expected.begin(), expected.end());
     const size_t expected_count = static_cast<size_t>(end - expected.begin());
 
+    // Must come before Unique, which modifies `in`.
+    HWY_ASSERT_EQ(expected_count == count, AllUnique(d, in, count));
+
     const size_t actual_count = Unique(d, in, count);
     if (actual_count != expected_count) {
       HWY_ABORT("%s count %zu: expected %zu unique, got %zu\n",
@@ -339,9 +342,11 @@ struct TestUniqueBoundary {
       for (size_t i = 0; i < count; ++i) {
         in[i] = ConvertScalarTo<T>(i);
       }
+      HWY_ASSERT(AllUnique(d, in, count));
 
       // Force a duplicate pair that straddles the vector boundary.
       in[N] = in[N - 1];
+      HWY_ASSERT(!AllUnique(d, in, count));
 
       // Compute reference.
       std::vector<T> expected(in, in + count);
@@ -367,6 +372,7 @@ struct TestUniqueBoundary {
       for (size_t i = 0; i < count; ++i) {
         in[i] = ConvertScalarTo<T>(42);
       }
+      HWY_ASSERT(!AllUnique(d, in, count));
       const size_t all_same_count = Unique(d, in, count);
       if (all_same_count != 1) {
         HWY_ABORT("%s boundary count %zu: all-same expected 1, got %zu\n",
@@ -376,12 +382,14 @@ struct TestUniqueBoundary {
   }
 };
 
-// Alternating 0/1 has no equal neighbors; then plant one pair at every position.
+// Alternating 0/1 has no equal neighbors; then plant one pair at every
+// position.
 struct TestAllUniqueEveryPos {
   template <class T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
     const size_t N = Lanes(d);
-    for (size_t count : {size_t{2}, N + 1, 9 * N + 3}) {
+    for (size_t count : {size_t{0}, size_t{1}, size_t{2}, N, N + 1, 2 * N,
+                         2 * N + 1, 3 * N - 1, 3 * N, 9 * N + 3}) {
       AlignedPtr<T> storage = AllocateAligned<T>(count + 1);
       HWY_ASSERT(storage);
       T* in = storage.get() + 1;  // misaligned
@@ -643,7 +651,7 @@ void TestAllMismatch() {
 void TestAllUnique() {
   ForUI(ForPartialVectors<ForeachCountAndMisalign<TestUnique>>());
   ForUI(ForGEVectors<64, TestUniqueBoundary>());
-  ForUI(ForPartialVectors<TestAllUniqueEveryPos>());
+  ForAllTypes(ForPartialVectors<TestAllUniqueEveryPos>());
 }
 
 }  // namespace

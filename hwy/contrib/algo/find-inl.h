@@ -160,9 +160,10 @@ size_t FindLast(D d, T value, const T* HWY_RESTRICT in, size_t count) {
   return FindLastIf(d, in, count, equal);
 }
 
-// AnyOf/AllOf/NoneOf unroll 4x, matching AllUnique below rather than the 2x in
-// Find/FindIf: none of them needs the position of a match, so an iteration is
-// just the loads, the predicate and one mask test, with no loop-carried state.
+// AnyOf/AllOf/NoneOf unroll 4x, matching Unique/EqualSpan below rather than the
+// 2x in Find/FindIf: none of them needs the position of a match, so an
+// iteration is just the loads, the predicate and one mask test, with no
+// loop-carried state.
 
 // Returns true if `func(d, vec)` is true for at least one element of
 // `in[0, count)`, like std::any_of. Returns false if `count` is 0. Stops
@@ -324,27 +325,18 @@ size_t Unique(D d, T* HWY_RESTRICT in, size_t count) {
   return num;
 }
 
-namespace detail {
-
-// Comparator for AllUnique: flags equal neighbors. This is not an ordering, but
-// IsSorted only evaluates `comp` on adjacent pairs, which is what we need.
-struct IsSortedEqual {
-  template <class D, class V>
-  Mask<D> operator()(D /*d*/, V a, V b) const {
-    return Eq(a, b);
-  }
-};
-
-}  // namespace detail
-
 // Returns true if `in[0, count)` contains no two equal neighbors. This implies
-// all elements are unique only if the input is sorted/grouped, i.e. equal values
-// are adjacent; otherwise the result may be true despite duplicates. Unlike
-// Unique(), this does not modify the array and returns false immediately on the
-// first duplicate found. Works for integer types.
-template <class D, typename T = TFromD<D>, HWY_IF_NOT_FLOAT(T)>
+// all elements are unique only if the input is sorted/grouped, i.e. equal
+// values are adjacent; otherwise the result may be true despite duplicates.
+// Unlike Unique(), this does not modify the array and returns false immediately
+// on the first duplicate found. Works for integer and floating-point types; as
+// with `Eq`, NaN is not equal to anything, including another NaN.
+template <class D, typename T = TFromD<D>>
 bool AllUnique(D d, const T* HWY_RESTRICT in, size_t count) {
-  return IsSorted(d, in, count, detail::IsSortedEqual());
+  // Not an ordering, but IsSorted only depends on `comp` of adjacent pairs.
+  const auto equal = [](const auto /*d*/, const auto a, const auto b)
+                         HWY_ATTR { return Eq(a, b); };
+  return IsSorted(d, in, count, equal);
 }
 
 // Returns true if `a[0, count)` and `b[0, count)` are equal element-wise, like
