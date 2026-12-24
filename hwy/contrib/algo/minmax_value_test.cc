@@ -327,6 +327,59 @@ struct TestIndexOfExtremeInLongSpan {
   }
 };
 
+struct TestIndexOfExtremeNaN {
+  template <typename T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) const {
+    const size_t N = Lanes(d);
+    const T nan = GetLane(NaN(d));
+    // Cover scalar, sub-vector, single-vector, and unrolled + tail paths
+    const size_t counts[] = {1, N > 1 ? N - 1 : 1, N, 2 * N + 1, 6 * N + 3};
+
+    for (size_t count : counts) {
+      AlignedPtr<T> storage = AllocateAligned<T>(count);
+      HWY_ASSERT(storage);
+      T* in = storage.get();
+
+      for (size_t i = 0; i < count; ++i) {
+        in[i] = nan;
+      }
+      HWY_ASSERT_EQ(size_t{0}, IndexOfMin(d, in, count));
+      HWY_ASSERT_EQ(size_t{0}, IndexOfMax(d, in, count));
+      HWY_ASSERT_EQ(size_t{0}, IndexOfMinMax(d, in, count).first);
+      HWY_ASSERT_EQ(size_t{0}, IndexOfMinMax(d, in, count).second);
+
+      if (count > 1) {
+        for (size_t i = 1; i < count; ++i) {
+          in[i] = ConvertScalarTo<T>(0);
+        }
+        HWY_ASSERT_EQ(size_t{1}, IndexOfMin(d, in, count));
+        HWY_ASSERT_EQ(size_t{1}, IndexOfMax(d, in, count));
+        HWY_ASSERT_EQ(size_t{1}, IndexOfMinMax(d, in, count).first);
+        HWY_ASSERT_EQ(size_t{1}, IndexOfMinMax(d, in, count).second);
+
+        if (2 * N < count) {
+          in[2 * N] = nan;
+        }
+        in[count - 1] = nan;
+
+        const size_t positions[] = {1, N, 4 * N, 5 * N, count - 1};
+        for (size_t pos : positions) {
+          if (pos >= count) continue;
+          const T old = in[pos];
+          in[pos] = ConvertScalarTo<T>(-2);
+          HWY_ASSERT_EQ(pos, IndexOfMin(d, in, count));
+          HWY_ASSERT_EQ(pos, IndexOfMinMax(d, in, count).first);
+
+          in[pos] = ConvertScalarTo<T>(2);
+          HWY_ASSERT_EQ(pos, IndexOfMax(d, in, count));
+          HWY_ASSERT_EQ(pos, IndexOfMinMax(d, in, count).second);
+          in[pos] = old;
+        }
+      }
+    }
+  }
+};
+
 void TestAllIndexOfMin() {
   ForAllTypes(ForPartialVectors<ForeachCountAndMisalign<TestIndexOfMin>>());
 }
@@ -337,6 +390,10 @@ void TestAllIndexOfMax() {
 
 void TestAllIndexOfExtremeInLongSpan() {
   ForAllTypes(ForPartialVectors<TestIndexOfExtremeInLongSpan>());
+}
+
+void TestAllIndexOfExtremeNaN() {
+  ForFloatTypes(ForPartialVectors<TestIndexOfExtremeNaN>());
 }
 
 void TestAllMinValue() {
@@ -370,6 +427,7 @@ HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllMaxValue);
 HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllIndexOfMin);
 HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllIndexOfMax);
 HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllIndexOfExtremeInLongSpan);
+HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllIndexOfExtremeNaN);
 HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllMinMaxValue);
 HWY_EXPORT_AND_TEST_P(MinMaxTest, TestAllIndexOfMinMax);
 HWY_AFTER_TEST();
