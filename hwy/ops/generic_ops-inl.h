@@ -5774,6 +5774,15 @@ HWY_API V RoundingShiftRight(V v) {
 
   HWY_IF_CONSTEXPR(kShiftAmt == 0) { return scaled_down_v; }
 
+#if HWY_TARGET <= HWY_SSE2
+  // Signed 16-bit AverageRound(s, 0) on x86 costs 3x Xor + vpavgw; s - (s >> 1)
+  // computes the exact same floor((s + 1) / 2) in 2 instructions with no
+  // constants and never overflows (including INT16_MIN).
+  HWY_IF_CONSTEXPR(IsSame<T, int16_t>()) {
+    return Sub(scaled_down_v, ShiftRight<1>(scaled_down_v));
+  }
+#endif
+
   return AverageRound(scaled_down_v, Zero(d));
 }
 
@@ -5857,52 +5866,169 @@ HWY_API VFromD<DN> RoundingShiftRightAndDemoteTo(DN dn, V v) {
 #define HWY_NATIVE_SHIFT_RIGHT_AND_REORDER_DEMOTE2
 #endif
 
-template <int kShiftAmt, class DN, class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DN),
-          HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
-          hwy::EnableIf<(sizeof(TFromD<DN>) < sizeof(TFromV<V>))>* = nullptr>
-HWY_API VFromD<DN> ReorderShiftRightAndDemote2To(DN dn, V a, V b) {
+namespace detail {
+
+template <bool kOrdered, class DN, class V>
+HWY_INLINE VFromD<DN> Demote2(DN dn, V a, V b) {
+  HWY_IF_CONSTEXPR(kOrdered) { return OrderedDemote2To(dn, a, b); }
+  return ReorderDemote2To(dn, a, b);
+}
+
+// Extracts the upper half of each 2*sizeof(TN) lane from (a, b) in lane order.
+template <class DN, class V>
+HWY_INLINE VFromD<DN> ConcatHighHalfLanes(DN dn, V a, V b) {
+#if HWY_IS_LITTLE_ENDIAN
+  return ConcatOdd(dn, BitCast(dn, b), BitCast(dn, a));
+#else
+  return ConcatEven(dn, BitCast(dn, b), BitCast(dn, a));
+#endif
+}
+
+template <int kShiftAmt, bool kOrdered, class DN, class V>
+HWY_INLINE VFromD<DN> ShiftRightAndDemote2ToImpl(DN dn, V a, V b) {
+  using T = TFromV<V>;
+  using TN = TFromD<DN>;
+  static_assert(
+      0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
+      "kShiftAmt is out of range");
+
+  // Exact half-width shift with matching signedness cannot saturate; extracting
+  // the upper half of each lane via ConcatOdd/ConcatEven avoids shift + pack.
+  HWY_IF_CONSTEXPR(kOrdered && sizeof(T) == 2 * sizeof(TN) &&
+                   IsSigned<T>() == IsSigned<TN>() &&
+                   kShiftAmt == static_cast<int>(sizeof(TN) * 8)) {
+    return ConcatHighHalfLanes(dn, a, b);
+  }
+
+#if HWY_TARGET <= HWY_SSE2
+  // For unsigned u16->u8 and u32->u16 with kShiftAmt >= 1, ShiftRight result
+  // fits in signed positive range (<= 0x7FFF / 0x7FFFFFFF), so BitCast to
+  // signed skips x86's redundant Min(v, max_signed) clamp before packus.
+  HWY_IF_CONSTEXPR(!IsSigned<T>() && !IsSigned<TN>() &&
+                   sizeof(T) == 2 * sizeof(TN) &&
+                   (sizeof(T) == 2 || sizeof(T) == 4) && kShiftAmt >= 1) {
+    const RebindToSigned<DFromV<V>> di;
+    return Demote2<kOrdered>(dn, BitCast(di, ShiftRight<kShiftAmt>(a)),
+                             BitCast(di, ShiftRight<kShiftAmt>(b)));
+  }
+#endif
+
+  return Demote2<kOrdered>(dn, ShiftRight<kShiftAmt>(a),
+                           ShiftRight<kShiftAmt>(b));
+}
+
+template <int kShiftAmt, bool kOrdered, class DN, class V>
+HWY_INLINE VFromD<DN> RoundingShiftRightAndDemote2ToImpl(DN dn, V a, V b) {
   using T = TFromV<V>;
   static_assert(
       0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
       "kShiftAmt is out of range");
-  return ReorderDemote2To(dn, ShiftRight<kShiftAmt>(a),
-                          ShiftRight<kShiftAmt>(b));
+
+#if HWY_TARGET <= HWY_SSE2
+  using TN = TFromD<DN>;
+  // Unsigned u16->u8: for k >= 2, SaturatedAdd(v, 1 << (k - 1)) is a single
+  // vpaddusw and preserves exact saturation for k in [2..8] (and at k==8
+  // Ordered, the high bytes are directly the final result via
+  // ConcatHighHalfLanes). For k >= 9 (or SSE4/SSE2), RoundingShiftRight<k>(u16)
+  // <= 0x4000, so BitCast to int16_t skips the redundant Min(v, 0x7FFF) clamp.
+  HWY_IF_CONSTEXPR(IsSame<T, uint16_t>() && IsSame<TN, uint8_t>() &&
+                   kShiftAmt >= 2) {
+    const DFromV<V> du;
+    const RebindToSigned<DFromV<V>> di;
+    HWY_IF_CONSTEXPR(kOrdered && kShiftAmt == 8 && HWY_TARGET <= HWY_AVX2) {
+      const auto bias = Set(du, static_cast<T>(128));
+      return ConcatHighHalfLanes(dn, SaturatedAdd(a, bias),
+                                 SaturatedAdd(b, bias));
+    }
+    HWY_IF_CONSTEXPR(HWY_TARGET <= HWY_AVX2 && kShiftAmt <= 8) {
+      constexpr int kSafeShift =
+          (kShiftAmt >= 2 && kShiftAmt <= 8) ? kShiftAmt : 2;
+      const auto bias =
+          Set(du, static_cast<T>(uint32_t{1} << (kSafeShift - 1)));
+      const auto ra = ShiftRight<kSafeShift>(SaturatedAdd(a, bias));
+      const auto rb = ShiftRight<kSafeShift>(SaturatedAdd(b, bias));
+      return Demote2<kOrdered>(dn, BitCast(di, ra), BitCast(di, rb));
+    } else {
+      return Demote2<kOrdered>(dn, BitCast(di, RoundingShiftRight<kShiftAmt>(a)),
+                               BitCast(di, RoundingShiftRight<kShiftAmt>(b)));
+    }
+  }
+
+  // Signed i16->i8: SaturatedAdd(v, 1 << (k - 1)) is a single vpaddsw, avoiding
+  // AverageRound(int16_t)'s 3x Xor + vpavgw for all k in [1..8]. (For k >= 9,
+  // RoundingShiftRight<k>(int16_t) uses Sub(s, ShiftRight<1>(s)).)
+  HWY_IF_CONSTEXPR(IsSame<T, int16_t>() && IsSame<TN, int8_t>() &&
+                   kShiftAmt >= 1 && kShiftAmt <= 8) {
+    const DFromV<V> di;
+    constexpr int kSafeShift =
+        (kShiftAmt >= 1 && kShiftAmt <= 8) ? kShiftAmt : 1;
+    const auto bias = Set(di, static_cast<T>(1 << (kSafeShift - 1)));
+    const auto sa = SaturatedAdd(a, bias);
+    const auto sb = SaturatedAdd(b, bias);
+    HWY_IF_CONSTEXPR(kOrdered && kShiftAmt == 8) {
+      return ConcatHighHalfLanes(dn, sa, sb);
+    }
+    return Demote2<kOrdered>(dn, ShiftRight<kSafeShift>(sa),
+                             ShiftRight<kSafeShift>(sb));
+  }
+
+  // Unsigned u32->u16: for k >= 2, RoundingShiftRight<k>(u32) <= 0x40000000,
+  // so BitCast to int32_t skips x86's redundant Min(v, 0x7FFFFFFF) clamp before
+  // packusdw. On AVX3+ at k==16 Ordered, SaturatedAdd(0x8000) +
+  // ConcatHighHalfLanes replaces shifts + pack + permute with min/add +
+  // single vpermi2w.
+  HWY_IF_CONSTEXPR(IsSame<T, uint32_t>() && IsSame<TN, uint16_t>() &&
+                   kShiftAmt >= 2) {
+    const DFromV<V> du;
+    const RebindToSigned<DFromV<V>> di;
+    HWY_IF_CONSTEXPR(kOrdered && kShiftAmt == 16 && HWY_TARGET <= HWY_AVX3) {
+      const auto bias = Set(du, static_cast<T>(0x8000u));
+      return ConcatHighHalfLanes(dn, SaturatedAdd(a, bias),
+                                 SaturatedAdd(b, bias));
+    }
+    return Demote2<kOrdered>(dn, BitCast(di, RoundingShiftRight<kShiftAmt>(a)),
+                             BitCast(di, RoundingShiftRight<kShiftAmt>(b)));
+  }
+#endif
+
+  return Demote2<kOrdered>(dn, RoundingShiftRight<kShiftAmt>(a),
+                           RoundingShiftRight<kShiftAmt>(b));
+}
+
+}  // namespace detail
+
+template <int kShiftAmt, class DN, class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DN),
+          HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
+          hwy::EnableIf<(sizeof(TFromD<DN>) < sizeof(TFromV<V>))>* = nullptr>
+HWY_API VFromD<DN> ReorderShiftRightAndDemote2To(DN dn, V a, V b) {
+  return detail::ShiftRightAndDemote2ToImpl<kShiftAmt, /*kOrdered=*/false>(
+      dn, a, b);
 }
 
 template <int kShiftAmt, class DN, class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DN),
           HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
           hwy::EnableIf<(sizeof(TFromD<DN>) < sizeof(TFromV<V>))>* = nullptr>
 HWY_API VFromD<DN> ReorderRoundingShiftRightAndDemote2To(DN dn, V a, V b) {
-  using T = TFromV<V>;
-  static_assert(
-      0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
-      "kShiftAmt is out of range");
-  return ReorderDemote2To(dn, RoundingShiftRight<kShiftAmt>(a),
-                          RoundingShiftRight<kShiftAmt>(b));
+  return detail::RoundingShiftRightAndDemote2ToImpl<kShiftAmt,
+                                                    /*kOrdered=*/false>(dn, a,
+                                                                        b);
 }
 
 template <int kShiftAmt, class DN, class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DN),
           HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
           hwy::EnableIf<(sizeof(TFromD<DN>) < sizeof(TFromV<V>))>* = nullptr>
 HWY_API VFromD<DN> OrderedShiftRightAndDemote2To(DN dn, V a, V b) {
-  using T = TFromV<V>;
-  static_assert(
-      0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
-      "kShiftAmt is out of range");
-  return OrderedDemote2To(dn, ShiftRight<kShiftAmt>(a),
-                          ShiftRight<kShiftAmt>(b));
+  return detail::ShiftRightAndDemote2ToImpl<kShiftAmt, /*kOrdered=*/true>(
+      dn, a, b);
 }
 
 template <int kShiftAmt, class DN, class V, HWY_IF_NOT_FLOAT_NOR_SPECIAL_D(DN),
           HWY_IF_NOT_FLOAT_NOR_SPECIAL_V(V),
           hwy::EnableIf<(sizeof(TFromD<DN>) < sizeof(TFromV<V>))>* = nullptr>
 HWY_API VFromD<DN> OrderedRoundingShiftRightAndDemote2To(DN dn, V a, V b) {
-  using T = TFromV<V>;
-  static_assert(
-      0 <= kShiftAmt && kShiftAmt <= static_cast<int>(sizeof(T) * 8 - 1),
-      "kShiftAmt is out of range");
-  return OrderedDemote2To(dn, RoundingShiftRight<kShiftAmt>(a),
-                          RoundingShiftRight<kShiftAmt>(b));
+  return detail::RoundingShiftRightAndDemote2ToImpl<kShiftAmt,
+                                                    /*kOrdered=*/true>(dn, a,
+                                                                       b);
 }
 
 #endif  // HWY_NATIVE_SHIFT_RIGHT_AND_REORDER_DEMOTE2
