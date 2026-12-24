@@ -28,8 +28,8 @@
  *   https://gmplib.org/~tege/divcnst-pldi94.pdf
  *
  * hwy/base.h already provides scalar classes `hwy::Divisor` (uint32_t) and
- * `hwy::Divisor64` (uint64_t, gated on HWY_HAVE_DIV128) implementing the same
- * scheme. This file extends it to SIMD vectors and adds:
+ * `hwy::Divisor64` (uint64_t, gated on HWY_HAVE_DIVHIGH64) implementing the
+ * same scheme. This file extends it to SIMD vectors and adds:
  *  - Signed division (Figure 5.1).
  *  - 8-bit and 16-bit lanes via widening multiply.
  *  - Power-of-two fast path.
@@ -101,7 +101,7 @@
 #undef HWY_INTDIV_SCALAR64
 #endif
 
-#if !HWY_HAVE_DIV128 || HWY_TARGET_IS_NEON || HWY_TARGET == HWY_PPC8 || \
+#if !HWY_HAVE_DIVHIGH64 || HWY_TARGET_IS_NEON || HWY_TARGET == HWY_PPC8 || \
     HWY_TARGET == HWY_VSX
 #define HWY_INTDIV_SCALAR64 1
 #else
@@ -143,12 +143,12 @@ HWY_INLINE constexpr unsigned LeadingZeroCount64(uint64_t x) {
   return x == 0 ? 64u : static_cast<unsigned>(Num0BitsAboveMS1Bit_Nonzero64(x));
 }
 
-#if HWY_HAVE_DIV128
+#if HWY_HAVE_DIVHIGH64
 HWY_INLINE uint64_t Div128HighBy(uint64_t high, uint64_t divisor) {
   HWY_DASSERT(divisor != 0);
-  return ::hwy::Divisor64::Div128(high, divisor);
+  return ::hwy::DivHigh64(high, divisor);
 }
-#endif  // HWY_HAVE_DIV128
+#endif  // HWY_HAVE_DIVHIGH64
 
 template <class D, class V = Vec<D>>
 HWY_INLINE V ShiftRightUniform(D /*d*/, V v, int sh) {
