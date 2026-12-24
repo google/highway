@@ -341,15 +341,15 @@ HWY_INLINE void CopyHalfToPaddedBuf(D d, Traits st, T* HWY_RESTRICT keys,
 
 #endif  // HWY_MEM_OPS_MIGHT_FAULT
 
-#if VQSORT_USE_32X4
+#if VQSORT_USE_FIXED128
 
 // Inline, call-free half-array pad+copy into `buf` for fixed-width 128-bit
 // base cases. Avoids libc memset/memcpy calls and callee-saved frame spills
 // while never reading outside `keys[0..num_lanes-1]`.
 template <size_t kRows, size_t kLanesPerRow, class D, class Traits,
           typename T = TFromD<D>>
-HWY_INLINE void PadAndCopyTail32x4(D d, Traits st, const T* HWY_RESTRICT keys,
-                                   size_t num_lanes, T* HWY_RESTRICT buf) {
+HWY_INLINE void PadAndCopyTail128(D d, Traits st, const T* HWY_RESTRICT keys,
+                                  size_t num_lanes, T* HWY_RESTRICT buf) {
   constexpr size_t kHalfRows = kRows / 2;
   constexpr size_t kMinLanes = kHalfRows * kLanesPerRow;
   HWY_DASSERT(kMinLanes < num_lanes && num_lanes <= kRows * kLanesPerRow);
@@ -384,7 +384,7 @@ HWY_NOINLINE void Sort32x4Rows(Traits st, T* HWY_RESTRICT keys,
   const CappedTag<T, kLanesPerRow> d;
   using V = Vec<decltype(d)>;
 
-  PadAndCopyTail32x4<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
+  PadAndCopyTail128<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
 
   HWY_IF_CONSTEXPR (kRows == 2) {
     V v0 = LoadU(d, keys);
@@ -475,7 +475,106 @@ HWY_NOINLINE void Sort32x4Rows(Traits st, T* HWY_RESTRICT keys,
   StoreU(LoadU(d, buf + tail), d, keys + tail);
 }
 
-#endif  // VQSORT_USE_32X4
+// Dedicated 2-lane 128-bit BaseCase for 64-bit single-lane keys (int64_t,
+// uint64_t, double, K32V32, and 32-bit VQArgSort) across kRows in {4, 8, 16}
+// (capacities 8, 16, 32).
+template <size_t kRows, class Traits, typename T>
+HWY_NOINLINE void Sort64x2Rows(Traits st, T* HWY_RESTRICT keys,
+                               size_t num_lanes, T* HWY_RESTRICT buf) {
+  static_assert(kRows == 4 || kRows == 8 || kRows == 16,
+                "Only 4x2 (8), 8x2 (16), and 16x2 (32)");
+  constexpr size_t kLanesPerRow = 2;
+  HWY_DASSERT(kRows / 2 * kLanesPerRow < num_lanes &&
+              num_lanes <= kRows * kLanesPerRow);
+
+  const CappedTag<T, kLanesPerRow> d;
+  using V = Vec<decltype(d)>;
+
+  PadAndCopyTail128<kRows, kLanesPerRow>(d, st, keys, num_lanes, buf);
+
+  HWY_IF_CONSTEXPR (kRows == 4) {
+    V v0 = LoadU(d, keys + 0 * kLanesPerRow);
+    V v1 = LoadU(d, keys + 1 * kLanesPerRow);
+    V v2 = LoadU(d, buf + 2 * kLanesPerRow);
+    V v3 = LoadU(d, buf + 3 * kLanesPerRow);
+    net64x2::Sort8_64x2(d, st, v0, v1, v2, v3);
+    StoreU(v0, d, keys + 0 * kLanesPerRow);
+    StoreU(v1, d, keys + 1 * kLanesPerRow);
+    StoreU(v1, d, buf + 1 * kLanesPerRow);
+    StoreU(v2, d, buf + 2 * kLanesPerRow);
+    StoreU(v3, d, buf + 3 * kLanesPerRow);
+    if (num_lanes > 6) StoreU(v2, d, keys + 4);
+  } else HWY_IF_CONSTEXPR (kRows == 8) {
+    V v0 = LoadU(d, keys + 0 * kLanesPerRow);
+    V v1 = LoadU(d, keys + 1 * kLanesPerRow);
+    V v2 = LoadU(d, keys + 2 * kLanesPerRow);
+    V v3 = LoadU(d, keys + 3 * kLanesPerRow);
+    V v4 = LoadU(d, buf + 4 * kLanesPerRow);
+    V v5 = LoadU(d, buf + 5 * kLanesPerRow);
+    V v6 = LoadU(d, buf + 6 * kLanesPerRow);
+    V v7 = LoadU(d, buf + 7 * kLanesPerRow);
+    net64x2::Sort16_64x2(d, st, v0, v1, v2, v3, v4, v5, v6, v7);
+    StoreU(v0, d, keys + 0 * kLanesPerRow);
+    StoreU(v1, d, keys + 1 * kLanesPerRow);
+    StoreU(v2, d, keys + 2 * kLanesPerRow);
+    StoreU(v3, d, keys + 3 * kLanesPerRow);
+    StoreU(v3, d, buf + 3 * kLanesPerRow);
+    StoreU(v4, d, buf + 4 * kLanesPerRow);
+    StoreU(v5, d, buf + 5 * kLanesPerRow);
+    StoreU(v6, d, buf + 6 * kLanesPerRow);
+    StoreU(v7, d, buf + 7 * kLanesPerRow);
+    if (num_lanes > 10) StoreU(v4, d, keys + 8);
+    if (num_lanes > 12) StoreU(v5, d, keys + 10);
+    if (num_lanes > 14) StoreU(v6, d, keys + 12);
+  } else {
+    V v0 = LoadU(d, keys + 0x0 * kLanesPerRow);
+    V v1 = LoadU(d, keys + 0x1 * kLanesPerRow);
+    V v2 = LoadU(d, keys + 0x2 * kLanesPerRow);
+    V v3 = LoadU(d, keys + 0x3 * kLanesPerRow);
+    V v4 = LoadU(d, keys + 0x4 * kLanesPerRow);
+    V v5 = LoadU(d, keys + 0x5 * kLanesPerRow);
+    V v6 = LoadU(d, keys + 0x6 * kLanesPerRow);
+    V v7 = LoadU(d, keys + 0x7 * kLanesPerRow);
+    V v8 = LoadU(d, buf + 0x8 * kLanesPerRow);
+    V v9 = LoadU(d, buf + 0x9 * kLanesPerRow);
+    V va = LoadU(d, buf + 0xa * kLanesPerRow);
+    V vb = LoadU(d, buf + 0xb * kLanesPerRow);
+    V vc = LoadU(d, buf + 0xc * kLanesPerRow);
+    V vd = LoadU(d, buf + 0xd * kLanesPerRow);
+    V ve = LoadU(d, buf + 0xe * kLanesPerRow);
+    V vf = LoadU(d, buf + 0xf * kLanesPerRow);
+    net64x2::Sort32_64x2(d, st, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, va, vb,
+                         vc, vd, ve, vf);
+    StoreU(v0, d, keys + 0x0 * kLanesPerRow);
+    StoreU(v1, d, keys + 0x1 * kLanesPerRow);
+    StoreU(v2, d, keys + 0x2 * kLanesPerRow);
+    StoreU(v3, d, keys + 0x3 * kLanesPerRow);
+    StoreU(v4, d, keys + 0x4 * kLanesPerRow);
+    StoreU(v5, d, keys + 0x5 * kLanesPerRow);
+    StoreU(v6, d, keys + 0x6 * kLanesPerRow);
+    StoreU(v7, d, keys + 0x7 * kLanesPerRow);
+    StoreU(v7, d, buf + 0x7 * kLanesPerRow);
+    StoreU(v8, d, buf + 0x8 * kLanesPerRow);
+    StoreU(v9, d, buf + 0x9 * kLanesPerRow);
+    StoreU(va, d, buf + 0xa * kLanesPerRow);
+    StoreU(vb, d, buf + 0xb * kLanesPerRow);
+    StoreU(vc, d, buf + 0xc * kLanesPerRow);
+    StoreU(vd, d, buf + 0xd * kLanesPerRow);
+    StoreU(ve, d, buf + 0xe * kLanesPerRow);
+    StoreU(vf, d, buf + 0xf * kLanesPerRow);
+    if (num_lanes > 18) StoreU(v8, d, keys + 16);
+    if (num_lanes > 20) StoreU(v9, d, keys + 18);
+    if (num_lanes > 22) StoreU(va, d, keys + 20);
+    if (num_lanes > 24) StoreU(vb, d, keys + 22);
+    if (num_lanes > 26) StoreU(vc, d, keys + 24);
+    if (num_lanes > 28) StoreU(vd, d, keys + 26);
+    if (num_lanes > 30) StoreU(ve, d, keys + 28);
+  }
+  const size_t tail = num_lanes - kLanesPerRow;
+  StoreU(LoadU(d, buf + tail), d, keys + tail);
+}
+
+#endif  // VQSORT_USE_FIXED128
 
 template <size_t kKeysPerRow, class Traits, typename T>
 HWY_NOINLINE void Sort8Rows(Traits st, T* HWY_RESTRICT keys, size_t num_lanes,
@@ -734,15 +833,19 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
   constexpr size_t kMaxKeysPerVector = MaxLanes(d) / kLPK;
 
   using FuncPtr = decltype(&Sort2To2<Traits, T>);
-#if VQSORT_USE_32X4
+#if VQSORT_USE_FIXED128
   constexpr bool kUse32x4 =
       (sizeof(T) == 4) && (kLPK == 1) && !Traits::Is128() &&
       (kMaxKeysPerVector == 4);
+  constexpr bool kUse64x2 =
+      (sizeof(T) == 8) && (kLPK == 1) && !Traits::Is128() &&
+      (kMaxKeysPerVector == 2);
 #else
   constexpr bool kUse32x4 = false;
+  constexpr bool kUse64x2 = false;
 #endif
   HWY_IF_CONSTEXPR (kUse32x4) {
-#if VQSORT_USE_32X4
+#if VQSORT_USE_FIXED128
     const FuncPtr funcs_32x4[7] = {
         /* <= 1 */ nullptr,
         /* <= 2 */ &Sort2To2<Traits, T>,
@@ -753,6 +856,18 @@ HWY_NOINLINE void BaseCase(D d, TraitsKV, T* HWY_RESTRICT keys,
         /* <= 64 */ &Sort32x4Rows<16, Traits, T>,
     };
     funcs_32x4[ceil_log2](st, keys, num_lanes, buf);
+#endif
+  } else HWY_IF_CONSTEXPR (kUse64x2) {
+#if VQSORT_USE_FIXED128
+    const FuncPtr funcs_64x2[6] = {
+        /* <= 1 */ nullptr,
+        /* <= 2 */ &Sort2To2<Traits, T>,
+        /* <= 4 */ &Sort3To4<Traits, T>,
+        /* <= 8 */ &Sort64x2Rows<4, Traits, T>,
+        /* <= 16 */ &Sort64x2Rows<8, Traits, T>,
+        /* <= 32 */ &Sort64x2Rows<16, Traits, T>,
+    };
+    funcs_64x2[ceil_log2](st, keys, num_lanes, buf);
 #endif
   } else {
     const FuncPtr funcs[9] = {
