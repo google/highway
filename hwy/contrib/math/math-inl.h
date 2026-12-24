@@ -2738,7 +2738,7 @@ HWY_INLINE V SinhCoshFloatImpl(const D d, V x) {
 
   res = IfThenElse(Gt(abs_x, kOverflow), kInf, res);
   if constexpr (!kIsCosh) {
-    res = Xor(res, And(SignBit(d), x));
+    res = CopySignToAbs(res, x);
   }
   return IfThenElse(IsNaN(x), x, res);
 }
