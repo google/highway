@@ -1862,39 +1862,15 @@ HWY_INLINE void AcoshLookup8Triple(const D d, const VI idx,
       -9.563999811e-06f, -1.937519755e-06f, -6.258217127e-06f,
       -1.945102849e-05f, +2.155892253e-05f};
 
-  const size_t N = Lanes(d);
-  if (N >= 8) {
-    const auto indices = IndicesFromVec(d, idx);
-#if !HWY_HAVE_SCALABLE
-    constexpr bool kExact8 = (HWY_MAX_LANES_D(D) == 8);
-    const V t_invc = kExact8 ? Load(d, kInvC) : LoadN(d, kInvC, 8);
-    const V t_hi = kExact8 ? Load(d, kLogHi) : LoadN(d, kLogHi, 8);
-    const V t_lo = kExact8 ? Load(d, kLogLo) : LoadN(d, kLogLo, 8);
-#else
-    const V t_invc = LoadN(d, kInvC, 8);
-    const V t_hi = LoadN(d, kLogHi, 8);
-    const V t_lo = LoadN(d, kLogLo, 8);
-#endif
-    invc = TableLookupLanes(t_invc, indices);
-    l_hi = TableLookupLanes(t_hi, indices);
-    l_lo = TableLookupLanes(t_lo, indices);
-    return;
+  HWY_IF_CONSTEXPR(CanLookup8(d)) {
+    invc = Lookup8(d, kInvC, idx);
+    l_hi = Lookup8(d, kLogHi, idx);
+    l_lo = Lookup8(d, kLogLo, idx);
+  } else {
+    invc = GatherIndex(d, kInvC, idx);
+    l_hi = GatherIndex(d, kLogHi, idx);
+    l_lo = GatherIndex(d, kLogLo, idx);
   }
-#if !HWY_HAVE_SCALABLE
-  if (N == 4) {
-    const auto indices = IndicesFromVec(d, idx);
-    invc = TwoTablesLookupLanes(LoadN(d, kInvC, 4), LoadN(d, kInvC + 4, 4),
-                                indices);
-    l_hi = TwoTablesLookupLanes(LoadN(d, kLogHi, 4), LoadN(d, kLogHi + 4, 4),
-                                indices);
-    l_lo = TwoTablesLookupLanes(LoadN(d, kLogLo, 4), LoadN(d, kLogLo + 4, 4),
-                                indices);
-    return;
-  }
-#endif
-  invc = GatherIndex(d, kInvC, idx);
-  l_hi = GatherIndex(d, kLogHi, idx);
-  l_lo = GatherIndex(d, kLogLo, idx);
 }
 
 }  // namespace impl
