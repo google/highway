@@ -9616,7 +9616,7 @@ HWY_API MFromD<D> Dup128MaskFromMaskBits(D d, unsigned mask_bits) {
 
 namespace detail {
 
-#if HWY_TARGET <= HWY_AVX3_DL || HWY_IDE  // VBMI2
+#if HWY_TARGET <= HWY_AVX3_DL || (HWY_IDE && HWY_TARGET <= HWY_AVX3)  // VBMI2
 
 HWY_INLINE Vec256<uint8_t> NativeExpand(Vec256<uint8_t> v,
                                         Mask256<uint8_t> mask) {
@@ -9655,7 +9655,7 @@ HWY_INLINE VFromD<D> NativeMaskedLoadExpandOr(
 }
 
 #endif  // HWY_TARGET <= HWY_AVX3_DL
-#if HWY_TARGET <= HWY_AVX3 || HWY_IDE
+#if HWY_TARGET <= HWY_AVX3
 
 HWY_INLINE Vec256<uint32_t> NativeExpand(Vec256<uint32_t> v,
                                          Mask256<uint32_t> mask) {
