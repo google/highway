@@ -6353,7 +6353,10 @@ HWY_INLINE V ExpandLoop(V v, svbool_t mask) {
     result = SlideUpLanesOr(result, d, expand, i);
   }
 
-  return result;
+  // The tables mark unset lanes with index 128, which TBL maps to zero only
+  // if there are at most 128 lanes. With 256 u8 lanes (2048-bit vectors) it is
+  // a valid index, so zero the unset lanes explicitly.
+  return IfThenElseZero(mask, result);
 }
 
 }  // namespace detail
