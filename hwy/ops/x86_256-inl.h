@@ -1712,6 +1712,36 @@ HWY_API Mask256<T> operator>(Vec256<T> a, Vec256<T> b) {
 
 namespace detail {
 
+HWY_INLINE Mask256<int8_t> GeImpl(hwy::SignedTag, Vec256<int8_t> a,
+                                  Vec256<int8_t> b) {
+  return Mask256<int8_t>{_mm256_cmpeq_epi8(_mm256_max_epi8(a.raw, b.raw), a.raw)};
+}
+HWY_INLINE Mask256<int16_t> GeImpl(hwy::SignedTag, Vec256<int16_t> a,
+                                   Vec256<int16_t> b) {
+  return Mask256<int16_t>{
+      _mm256_cmpeq_epi16(_mm256_max_epi16(a.raw, b.raw), a.raw)};
+}
+HWY_INLINE Mask256<int32_t> GeImpl(hwy::SignedTag, Vec256<int32_t> a,
+                                   Vec256<int32_t> b) {
+  return Mask256<int32_t>{
+      _mm256_cmpeq_epi32(_mm256_max_epi32(a.raw, b.raw), a.raw)};
+}
+HWY_INLINE Mask256<uint8_t> GeImpl(hwy::UnsignedTag, Vec256<uint8_t> a,
+                                   Vec256<uint8_t> b) {
+  return Mask256<uint8_t>{
+      _mm256_cmpeq_epi8(_mm256_max_epu8(a.raw, b.raw), a.raw)};
+}
+HWY_INLINE Mask256<uint16_t> GeImpl(hwy::UnsignedTag, Vec256<uint16_t> a,
+                                    Vec256<uint16_t> b) {
+  return Mask256<uint16_t>{
+      _mm256_cmpeq_epi16(_mm256_max_epu16(a.raw, b.raw), a.raw)};
+}
+HWY_INLINE Mask256<uint32_t> GeImpl(hwy::UnsignedTag, Vec256<uint32_t> a,
+                                    Vec256<uint32_t> b) {
+  return Mask256<uint32_t>{
+      _mm256_cmpeq_epi32(_mm256_max_epu32(a.raw, b.raw), a.raw)};
+}
+
 template <typename T>
 HWY_INLINE Mask256<T> GeImpl(hwy::SignedTag tag, Vec256<T> a, Vec256<T> b) {
   return Not(GtImpl(tag, b, a));
@@ -7673,7 +7703,7 @@ HWY_INLINE Vec256<uint16_t> ShlImpl(hwy::UnsignedTag /*tag*/, Vec256<uint16_t> v
 #endif
 }
 
-// 8-bit: may use the Shl overload for uint16_t.
+// 8-bit: GFNI on AVX3_DL+, vpsllvw on AVX3, in-lane vpshufb+vpmullw on AVX2.
 HWY_API Vec256<uint8_t> ShlImpl(hwy::UnsignedTag tag, Vec256<uint8_t> v,
                             Vec256<uint8_t> bits) {
   const DFromV<decltype(v)> d;
@@ -7689,17 +7719,27 @@ HWY_API Vec256<uint8_t> ShlImpl(hwy::UnsignedTag tag, Vec256<uint8_t> v,
   v = And(v, TableLookupBytes(masks, bits));
   const VFromD<decltype(d)> mul = TableLookupBytes(shl, bits);
   return VFromD<decltype(d)>{_mm256_gf2p8mul_epi8(v.raw, mul.raw)};
-#else
+#elif HWY_TARGET <= HWY_AVX3
   const Repartition<uint16_t, decltype(d)> dw;
   using VW = VFromD<decltype(dw)>;
   const VW even_mask = Set(dw, 0x00FF);
   const VW odd_mask = Set(dw, 0xFF00);
   const VW vw = BitCast(dw, v);
   const VW bits16 = BitCast(dw, bits);
-  // Shift even lanes in-place
   const VW evens = ShlImpl(tag, vw, And(bits16, even_mask));
   const VW odds = ShlImpl(tag, And(vw, odd_mask), ShiftRight<8>(bits16));
   return OddEven(BitCast(d, odds), BitCast(d, evens));
+#else   // AVX2: in-lane vpshufb pow2 LUT + 2x vpmullw (no cross-lane shuffles)
+  (void)tag;
+  const Repartition<uint16_t, decltype(d)> dw;
+  const auto kShl = Dup128VecFromValues(
+      d, 1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
+  const auto mul = BitCast(dw, TableLookupBytes(kShl, bits));
+  const auto lo_mask = Set(dw, uint16_t{0x00FF});
+  const auto vw = BitCast(dw, v);
+  const auto evens = And(And(vw, lo_mask) * And(mul, lo_mask), lo_mask);
+  const auto odds = AndNot(lo_mask, vw) * ShiftRight<8>(mul);
+  return BitCast(d, Or(evens, odds));
 #endif
 }
 
@@ -7760,10 +7800,11 @@ HWY_API Vec256<uint16_t> operator>>(Vec256<uint16_t> v, Vec256<uint16_t> bits) {
 #endif
 }
 
-// 8-bit uses 16-bit shifts.
+// 8-bit: vpsrlvw on AVX3+, in-lane vpshufb pow2 LUT + 2x vpmullw on AVX2.
 HWY_API Vec256<uint8_t> operator>>(Vec256<uint8_t> v, Vec256<uint8_t> bits) {
   const DFromV<decltype(v)> d;
   const RepartitionToWide<decltype(d)> dw;
+#if HWY_TARGET <= HWY_AVX3
   using VW = VFromD<decltype(dw)>;
   const VW mask = Set(dw, 0x00FF);
   const VW vw = BitCast(dw, v);
@@ -7772,6 +7813,17 @@ HWY_API Vec256<uint8_t> operator>>(Vec256<uint8_t> v, Vec256<uint8_t> bits) {
   // Shift odd lanes in-place
   const VW odds = vw >> ShiftRight<8>(bits16);
   return OddEven(BitCast(d, odds), BitCast(d, evens));
+#else
+  const auto kShr = Dup128VecFromValues(
+      d, 128, 64, 32, 16, 8, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  const auto mul = BitCast(dw, TableLookupBytes(kShr, bits));
+  const auto lo_mask = Set(dw, uint16_t{0x00FF});
+  const auto vw = BitCast(dw, v);
+  const auto evens = ShiftRight<7>(And(vw, lo_mask) * And(mul, lo_mask));
+  const auto odds =
+      AndNot(lo_mask, ShiftLeft<1>(ShiftRight<8>(vw) * ShiftRight<8>(mul)));
+  return BitCast(d, Or(evens, odds));
+#endif
 }
 
 HWY_API Vec256<uint32_t> operator>>(Vec256<uint32_t> v, Vec256<uint32_t> bits) {
@@ -7809,11 +7861,12 @@ HWY_API Vec256<int16_t> operator>>(Vec256<int16_t> v, Vec256<int16_t> bits) {
 #endif
 }
 
-// 8-bit uses 16-bit shifts.
+// 8-bit: vpsravw on AVX3+, in-lane vpshufb pow2 LUT + 2x vpmullw on AVX2.
 HWY_API Vec256<int8_t> operator>>(Vec256<int8_t> v, Vec256<int8_t> bits) {
   const DFromV<decltype(v)> d;
   const RepartitionToWide<decltype(d)> dw;
   const RebindToUnsigned<decltype(dw)> dw_u;
+#if HWY_TARGET <= HWY_AVX3
   using VW = VFromD<decltype(dw)>;
   const VW mask = Set(dw, 0x00FF);
   const VW vw = BitCast(dw, v);
@@ -7822,6 +7875,21 @@ HWY_API Vec256<int8_t> operator>>(Vec256<int8_t> v, Vec256<int8_t> bits) {
   // Shift odd lanes in-place
   const VW odds = vw >> BitCast(dw, ShiftRight<8>(BitCast(dw_u, bits16)));
   return OddEven(BitCast(d, odds), BitCast(d, evens));
+#else
+  const RebindToUnsigned<decltype(d)> du8;
+  const auto kShr = Dup128VecFromValues(
+      du8, 128, 64, 32, 16, 8, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  const auto mul = BitCast(dw_u, TableLookupBytes(kShr, BitCast(du8, bits)));
+  const auto lo_mask = Set(dw_u, uint16_t{0x00FF});
+  const auto vw = BitCast(dw, v);
+  const auto ve = ShiftRight<8>(ShiftLeft<8>(vw));
+  const auto vo = ShiftRight<8>(vw);
+  const auto pe = ve * BitCast(dw, And(mul, lo_mask));
+  const auto po = vo * BitCast(dw, ShiftRight<8>(mul));
+  const auto evens = And(BitCast(dw_u, ShiftRight<7>(pe)), lo_mask);
+  const auto odds = AndNot(lo_mask, ShiftLeft<1>(BitCast(dw_u, po)));
+  return BitCast(d, Or(evens, odds));
+#endif
 }
 
 HWY_API Vec256<int32_t> operator>>(Vec256<int32_t> v, Vec256<int32_t> bits) {
@@ -9573,25 +9641,54 @@ HWY_API size_t CountTrue(D d, MFromD<D> mask) {
   return PopCount(BitsFromMask(d, mask));
 }
 
-template <class D, HWY_IF_V_SIZE_D(D, 32)>
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 2)>
+HWY_API size_t FindKnownFirstTrue(D d, MFromD<D> mask) {
+  const Repartition<uint8_t, decltype(d)> d8;
+  const uint32_t bits8 = static_cast<uint32_t>(
+      BitsFromMask(d8, MaskFromVec(BitCast(d8, VecFromMask(d, mask)))));
+  return detail::TrailingZeros32(bits8) >> 1;
+}
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_NOT_T_SIZE_D(D, 2)>
 HWY_API size_t FindKnownFirstTrue(D d, MFromD<D> mask) {
   const uint32_t mask_bits = static_cast<uint32_t>(BitsFromMask(d, mask));
   return detail::TrailingZeros32(mask_bits);
 }
 
-template <class D, HWY_IF_V_SIZE_D(D, 32)>
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 2)>
+HWY_API intptr_t FindFirstTrue(D d, MFromD<D> mask) {
+  const Repartition<uint8_t, decltype(d)> d8;
+  const uint32_t bits8 = static_cast<uint32_t>(
+      BitsFromMask(d8, MaskFromVec(BitCast(d8, VecFromMask(d, mask)))));
+  return bits8 ? intptr_t(detail::TrailingZeros32(bits8) >> 1) : -1;
+}
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_NOT_T_SIZE_D(D, 2)>
 HWY_API intptr_t FindFirstTrue(D d, MFromD<D> mask) {
   const uint32_t mask_bits = static_cast<uint32_t>(BitsFromMask(d, mask));
   return mask_bits ? intptr_t(detail::TrailingZeros32(mask_bits)) : -1;
 }
 
-template <class D, HWY_IF_V_SIZE_D(D, 32)>
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 2)>
+HWY_API size_t FindKnownLastTrue(D d, MFromD<D> mask) {
+  const Repartition<uint8_t, decltype(d)> d8;
+  const uint32_t bits8 = static_cast<uint32_t>(
+      BitsFromMask(d8, MaskFromVec(BitCast(d8, VecFromMask(d, mask)))));
+  return (31 - Num0BitsAboveMS1Bit_Nonzero32(bits8)) >> 1;
+}
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_NOT_T_SIZE_D(D, 2)>
 HWY_API size_t FindKnownLastTrue(D d, MFromD<D> mask) {
   const uint32_t mask_bits = static_cast<uint32_t>(BitsFromMask(d, mask));
   return 31 - Num0BitsAboveMS1Bit_Nonzero32(mask_bits);
 }
 
-template <class D, HWY_IF_V_SIZE_D(D, 32)>
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_T_SIZE_D(D, 2)>
+HWY_API intptr_t FindLastTrue(D d, MFromD<D> mask) {
+  const Repartition<uint8_t, decltype(d)> d8;
+  const uint32_t bits8 = static_cast<uint32_t>(
+      BitsFromMask(d8, MaskFromVec(BitCast(d8, VecFromMask(d, mask)))));
+  return bits8 ? intptr_t((31 - Num0BitsAboveMS1Bit_Nonzero32(bits8)) >> 1)
+               : -1;
+}
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_NOT_T_SIZE_D(D, 2)>
 HWY_API intptr_t FindLastTrue(D d, MFromD<D> mask) {
   const uint32_t mask_bits = static_cast<uint32_t>(BitsFromMask(d, mask));
   return mask_bits ? intptr_t(31 - Num0BitsAboveMS1Bit_Nonzero32(mask_bits))
@@ -10149,21 +10246,36 @@ HWY_API Mask256<T> SetAtOrBeforeFirst(Mask256<T> mask) {
 }
 #endif  // HWY_TARGET <= HWY_AVX3
 
-// ------------------------------ MinOfLanes/MaxOfLanes (u8, i8)
+// ------------------------------ MinOfLanes/MaxOfLanes (u8, i8, u16, i16)
 
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI8_D(D)>
 HWY_API VFromD<D> MinOfLanes(D d, VFromD<D> v) {
   const Half<decltype(d)> dh;
   const VFromD<decltype(dh)> min =
       MinOfLanes(dh, Min(LowerHalf(dh, v), UpperHalf(dh, v)));
-  return Combine(d, min, min);
+  return VFromD<D>{_mm256_broadcastb_epi8(min.raw)};
 }
 template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI8_D(D)>
 HWY_API VFromD<D> MaxOfLanes(D d, VFromD<D> v) {
   const Half<decltype(d)> dh;
   const VFromD<decltype(dh)> max =
       MaxOfLanes(dh, Max(LowerHalf(dh, v), UpperHalf(dh, v)));
-  return Combine(d, max, max);
+  return VFromD<D>{_mm256_broadcastb_epi8(max.raw)};
+}
+
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI16_D(D)>
+HWY_API VFromD<D> MinOfLanes(D d, VFromD<D> v) {
+  const Half<decltype(d)> dh;
+  const VFromD<decltype(dh)> min =
+      MinOfLanes(dh, Min(LowerHalf(dh, v), UpperHalf(dh, v)));
+  return VFromD<D>{_mm256_broadcastw_epi16(min.raw)};
+}
+template <class D, HWY_IF_V_SIZE_D(D, 32), HWY_IF_UI16_D(D)>
+HWY_API VFromD<D> MaxOfLanes(D d, VFromD<D> v) {
+  const Half<decltype(d)> dh;
+  const VFromD<decltype(dh)> max =
+      MaxOfLanes(dh, Max(LowerHalf(dh, v), UpperHalf(dh, v)));
+  return VFromD<D>{_mm256_broadcastw_epi16(max.raw)};
 }
 
 // ------------------------------ Other reductions in generic_ops
