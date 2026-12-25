@@ -1955,6 +1955,11 @@ HWY_API Mask1<T> LoadMaskBits(D /* tag */, const uint8_t* HWY_RESTRICT bits) {
 }
 
 template <class D, HWY_IF_LANES_D(D, 1)>
+HWY_API MFromD<D> MaskFromBits(D /*d*/, uint64_t mask_bits) {
+  return MFromD<D>::FromBool((mask_bits & 1u) != 0);
+}
+
+template <class D, HWY_IF_LANES_D(D, 1)>
 HWY_API MFromD<D> Dup128MaskFromMaskBits(D /*d*/, unsigned mask_bits) {
   return MFromD<D>::FromBool((mask_bits & 1) != 0);
 }
