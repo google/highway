@@ -4767,6 +4767,17 @@ HWY_API V Compress(V v, svbool_t mask) {
 }
 #endif  // HWY_TARGET == HWY_SVE_256
 
+template <class D, HWY_IF_T_SIZE_D(D, 8)>
+HWY_API VFromD<D> Compress(D d, VFromD<D> v, svbool_t mask) {
+  // Undefined upper lanes of `mask` would move lanes from there into the result
+  // if CompressIsPartition.
+  HWY_IF_CONSTEXPR(CompressIsPartition<TFromD<D>>::value &&
+                   !detail::IsFull(d)) {
+    mask = detail::ActiveMask(d, mask);
+  }
+  return Compress(v, mask);
+}
+
 #if defined(__ARM_FEATURE_SVE2p2)
 template <class V, class D = DFromV<V>, HWY_SVE_IF_EMULATED_D(D)>
 HWY_API V Compress(V v, svbool_t mask) {
@@ -4774,12 +4785,12 @@ HWY_API V Compress(V v, svbool_t mask) {
   return BitCast(D(), Compress(BitCast(du, v), mask));
 }
 
-template <class D>
+template <class D, HWY_IF_NOT_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> Compress(D /*d*/, VFromD<D> v, const svbool_t mask) {
   return Compress(v, mask);
 }
 #else
-template <class D, HWY_IF_T_SIZE_ONE_OF_D(D, (1 << 4) | (1 << 8))>
+template <class D, HWY_IF_T_SIZE_D(D, 4)>
 HWY_API VFromD<D> Compress(D /*d*/, VFromD<D> v, const svbool_t mask) {
   return Compress(v, mask);
 }
@@ -4897,7 +4908,12 @@ HWY_API V CompressNot(V v, svbool_t mask) {
 }
 
 template <class D, HWY_IF_T_SIZE_D(D, 8)>
-HWY_API VFromD<D> CompressNot(D /*d*/, VFromD<D> v, const svbool_t mask) {
+HWY_API VFromD<D> CompressNot(D d, VFromD<D> v, const svbool_t mask) {
+  // As in Compress, ignore the undefined upper lanes of `mask`.
+  HWY_IF_CONSTEXPR(CompressIsPartition<TFromD<D>>::value &&
+                   !detail::IsFull(d)) {
+    return Compress(v, AndNot(mask, detail::MakeMask(d)));
+  }
   return CompressNot(v, mask);
 }
 
