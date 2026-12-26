@@ -4994,6 +4994,14 @@ HWY_API V MulRound(V a, V b) {
   return Round(Mul(a, b));
 }
 
+// ------------------------------ RoundToNearestEven
+// Explicit name for Round: nearest integer, ties to even. NaN, infinities
+// and magnitudes >= MantissaEnd<T>() (already integers) pass through.
+template <class V, HWY_IF_FLOAT_V(V)>
+HWY_API V RoundToNearestEven(V v) {
+  return Round(v);
+}
+
 // ------------------------------ Integer [Neg]MulAdd
 
 #if (defined(HWY_NATIVE_INT_FMA) == defined(HWY_TARGET_TOGGLE))
