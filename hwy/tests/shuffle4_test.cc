@@ -196,7 +196,16 @@ class TestPer4LaneBlockShuffle {
     src_lanes[alloc_len - 2] = k0;
     src_lanes[alloc_len - 1] = k0;
 
-    const auto v = GenerateTestVect(hwy::IsFloatTag<T>(), d);
+    auto v = GenerateTestVect(hwy::IsFloatTag<T>(), d);
+    if (sizeof(T) == 1 && N > 256) {
+      // 8-bit Iota repeats after 256 lanes, which would hide wraparound of lane
+      // indices. Change the period to 255.
+      Store(v, d, src_lanes.get());
+      for (size_t i = 256; i < N; ++i) {
+        src_lanes[i] = src_lanes[i - 255];
+      }
+      v = Load(d, src_lanes.get());
+    }
     DoTestPer4LaneBlkShuffles(d, N, v, src_lanes.get(), expected.get());
 
     const RebindToUnsigned<decltype(d)> du;
