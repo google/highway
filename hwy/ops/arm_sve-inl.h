@@ -1995,16 +1995,16 @@ HWY_API TFromD<D> ReduceMax(D d, VFromD<D> v) {
 #endif
 
 template <class D, class M>
-HWY_API TFromD<D> MaskedReduceSum(D /*d*/, M m, VFromD<D> v) {
-  return detail::SumOfLanesM(m, v);
+HWY_API TFromD<D> MaskedReduceSum(D d, M m, VFromD<D> v) {
+  return detail::SumOfLanesM(detail::ActiveMask(d, m), v);
 }
 template <class D, class M>
-HWY_API TFromD<D> MaskedReduceMin(D /*d*/, M m, VFromD<D> v) {
-  return detail::MinOfLanesM(m, v);
+HWY_API TFromD<D> MaskedReduceMin(D d, M m, VFromD<D> v) {
+  return detail::MinOfLanesM(detail::ActiveMask(d, m), v);
 }
 template <class D, class M>
-HWY_API TFromD<D> MaskedReduceMax(D /*d*/, M m, VFromD<D> v) {
-  return detail::MaxOfLanesM(m, v);
+HWY_API TFromD<D> MaskedReduceMax(D d, M m, VFromD<D> v) {
+  return detail::MaxOfLanesM(detail::ActiveMask(d, m), v);
 }
 
 // ------------------------------ SumOfLanes
