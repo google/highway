@@ -611,9 +611,9 @@ struct TestMaskedNegMulSubOr {
       bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
       if (bool_lanes[i]) {
         // -mul*x - sub = -v1*v1 - v2 = -(i+1)*(i+1) - (i+2)
+        // Integer arithmetic so that, as with FMA, we only round once.
         expected[i] = ConvertScalarTo<T>(
-            -(ConvertScalarTo<T>(i + 1) * ConvertScalarTo<T>(i + 1)) -
-            ConvertScalarTo<T>(i + 2));
+            -static_cast<int64_t>((i + 1) * (i + 1) + (i + 2)));
       } else {
         expected[i] = ConvertScalarTo<T>(i + 1);
       }
@@ -630,8 +630,7 @@ struct TestMaskedNegMulSubOr {
     for (size_t i = 0; i < N; ++i) {
       if (bool_lanes[i]) {
         expected[i] = ConvertScalarTo<T>(
-            -(ConvertScalarTo<T>(i + 1) * ConvertScalarTo<T>(i + 1)) -
-            ConvertScalarTo<T>(i + 2));
+            -static_cast<int64_t>((i + 1) * (i + 1) + (i + 2)));
       } else {
         expected[i] = ConvertScalarTo<T>(0);
       }
