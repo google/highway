@@ -1748,7 +1748,10 @@ false is zero, true has all bits set:
 
     The optional `D` parameter allows `CompressBits(d, v, bits)` to be more
     efficient than `CompressBits(v, bits)` for partial vectors on RVV and SVE
-    targets.
+    targets. Without `d`, these targets do not know that `v` is partial and load
+    the mask bits of a full vector. Hence `CompressBits(v, bits)` also requires
+    `(Lanes(DFromV<V>()) + 7) / 8` readable bytes, which can be more than the 8
+    required by `LoadMaskBits`. The additional bits do not affect the result.
 
 *   <code>size_t **CompressBitsStore**(V v, const uint8_t* HWY_RESTRICT bits, D
     d, T* p)</code>: combination of `CompressStore` and `CompressBits`, see
