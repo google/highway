@@ -39,12 +39,12 @@ HWY_DLLEXPORT void Stats::Assimilate(const Stats& other) {
   const double product_n = n * other_n;
   const double n2 = n * n;
   const double other_n2 = other_n * other_n;
-  const int64_t total_n2 = total_n * total_n;
-  const double total_n3 =
-      static_cast<double>(total_n2) * static_cast<double>(total_n);
+  const double total_n2 =
+      static_cast<double>(total_n) * static_cast<double>(total_n);
+  const double total_n3 = total_n2 * static_cast<double>(total_n);
   // Precompute reciprocal for speed - used at least twice.
   const double inv_total_n = 1.0 / static_cast<double>(total_n);
-  const double inv_total_n2 = 1.0 / static_cast<double>(total_n2);
+  const double inv_total_n2 = 1.0 / total_n2;
 
   const double delta = other.m1_ - m1_;
   const double delta2 = delta * delta;

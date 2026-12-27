@@ -54,6 +54,38 @@ TEST(StatsTest, TestBinsIncrementByU64) {
   HWY_ASSERT_EQ(uint64_t{0}, bins.Bin(0));
 }
 
+void AssertClose(double expected, double actual) {
+  HWY_ASSERT(ScalarAbs(expected - actual) <= 1E-6 * ScalarAbs(expected));
+}
+
+TEST(StatsTest, TestStatsLargeCount) {
+  Stats expected;
+  for (float x : {1.0f, 2.0f, 2.0f, 9.0f}) expected.Notify(x);
+  AssertClose(241.0625, expected.Mu4());
+  Stats large = expected;
+  for (int i = 0; i < 31; ++i) {
+    const Stats copy = large;
+    large.Assimilate(copy);
+  }
+  HWY_ASSERT_EQ(int64_t{1} << 33, large.Count());
+
+  AssertClose(expected.SampleVariance(), large.SampleVariance());
+  AssertClose(expected.SampleVariance(), large.Variance());
+  AssertClose(expected.SampleSkewness(), large.SampleSkewness());
+  AssertClose(expected.SampleKurtosis(), large.SampleKurtosis());
+  AssertClose(expected.Mu2(), large.Mu2());
+  AssertClose(expected.Mu3(), large.Mu3());
+  AssertClose(expected.Mu4(), large.Mu4());
+
+  // Adding an outlier via Notify matches Assimilate.
+  Stats outlier;
+  outlier.Notify(1E4f);
+  Stats merged = large;
+  merged.Assimilate(outlier);
+  large.Notify(1E4f);
+  AssertClose(merged.SampleKurtosis(), large.SampleKurtosis());
+}
+
 }  // namespace
 }  // namespace hwy
 

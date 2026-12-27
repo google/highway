@@ -141,11 +141,10 @@ class Stats {
     const double d = x - m1_;
     const double d_div_n = d / static_cast<double>(n_);
     const double d2n1_div_n = d * (static_cast<double>(n_) - 1) * d_div_n;
-    const int64_t n_poly = n_ * n_ - 3 * n_ + 3;
+    const double n = static_cast<double>(n_);
+    const double n_poly = n * n - 3.0 * n + 3.0;
     m1_ += d_div_n;
-    m4_ += d_div_n *
-           (d_div_n * (d2n1_div_n * static_cast<double>(n_poly) + 6.0 * m2_) -
-            4.0 * m3_);
+    m4_ += d_div_n * (d_div_n * (d2n1_div_n * n_poly + 6.0 * m2_) - 4.0 * m3_);
     m3_ += d_div_n * (d2n1_div_n * (static_cast<double>(n_) - 2) - 3.0 * m2_);
     m2_ += d2n1_div_n;
   }
@@ -164,13 +163,13 @@ class Stats {
   double Mean() const { return m1_; }
   // Same as Mu2. Assumes n_ is large.
   double SampleVariance() const {
-    return n_ == 0 ? 0.0 : m2_ / static_cast<int>(n_);
+    return n_ == 0 ? 0.0 : m2_ / static_cast<double>(n_);
   }
   // Unbiased estimator for population variance even for smaller n_.
   double Variance() const {
     if (n_ == 0) return 0.0;
     if (n_ == 1) return m2_;
-    return m2_ / static_cast<int>(n_ - 1);
+    return m2_ / static_cast<double>(n_ - 1);
   }
   double StandardDeviation() const { return std::sqrt(Variance()); }
   // Near zero for normal distributions; if positive on a unimodal distribution,
@@ -203,9 +202,9 @@ class Stats {
   // Central moments, useful for "method of moments"-based parameter estimation
   // of a mixture of two Gaussians. Assumes Count() != 0.
   double Mu1() const { return m1_; }
-  double Mu2() const { return m2_ / static_cast<int>(n_); }
-  double Mu3() const { return m3_ / static_cast<int>(n_); }
-  double Mu4() const { return m4_ / static_cast<int>(n_); }
+  double Mu2() const { return m2_ / static_cast<double>(n_); }
+  double Mu3() const { return m3_ / static_cast<double>(n_); }
+  double Mu4() const { return m4_ / static_cast<double>(n_); }
 
   // Which statistics to EXCLUDE in ToString
   enum {
