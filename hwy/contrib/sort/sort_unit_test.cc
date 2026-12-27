@@ -681,7 +681,8 @@ static HWY_NOINLINE void TestSmallPivotForTraits() {
       }
 
       // Also verify full Sort output on this pattern and length.
-      Sort(d, st, keys, len, buf);
+      VQSort(HWY_RCAST_ALIGNED(typename Traits::KeyType*, keys), nkeys,
+             typename Traits::Order());
       for (size_t i = kLPK; i < len; i += kLPK) {
         HWY_ASSERT(!st.Compare1(keys + i, keys + i - kLPK));
       }
