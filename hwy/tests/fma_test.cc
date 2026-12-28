@@ -113,11 +113,10 @@ struct TestMulAdd {
                       MaskedNegMulAdd(mask, neg_v2, v2, v1));
 
     for (size_t i = 0; i < N; ++i) {
-      const T nm = ConvertScalarTo<T>(-static_cast<int>(i + 2));
-      const T f = ConvertScalarTo<T>(i + 2);
-      const T a = ConvertScalarTo<T>(i + 1);
       bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-      expected[i] = ConvertScalarTo<T>(nm * f + a);
+      // Integer arithmetic so that, as with FMA, we only round once.
+      expected[i] = ConvertScalarTo<T>(
+          -static_cast<int64_t>((i + 2) * (i + 2) - (i + 1)));
       if (bool_lanes[i]) {
         masked_expected[i] = expected[i];
       } else {
