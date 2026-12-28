@@ -557,11 +557,9 @@ struct TraitsLane : public Base {
 
     const Vec<D> a_copy = a;
     // Prior to AVX3 there is no native 64-bit integer Min/Max. Use a compare
-    // and two blends, except for mirrored floats: selecting opposite inputs
-    // on a tie there would duplicate one zero after the lanes are merged.
+    // and two blends for 64-bit integers; floats have native Min/Max.
 #if HWY_AVX3 < HWY_TARGET && HWY_TARGET <= HWY_SSSE3
-    if (sizeof(TFromD<D>) == 8 &&
-        !(kLayout == PairLayout::kMirrored && IsFloat<TFromD<D>>())) {
+    if constexpr (sizeof(TFromD<D>) == 8 && !IsFloat<TFromD<D>>()) {
       const Mask<D> cmp = base->Compare(d, a, b);
       a = IfThenElse(cmp, a, b);
       b = IfThenElse(cmp, b, a_copy);
@@ -587,12 +585,13 @@ struct TraitsLane : public Base {
     // Further to the above optimization, Sort2+OddEvenKeys compile to four
     // instructions; we can save one by combining two blends.
 #if HWY_AVX3 < HWY_TARGET && HWY_TARGET <= HWY_SSSE3
-    const Vec<D> cmp = VecFromMask(d, base->Compare(d, v, swapped));
-    return IfVecThenElse(DupOdd(cmp), swapped, v);
-#else
+    if constexpr (!IsFloat<TFromD<D>>()) {
+      const Vec<D> cmp = VecFromMask(d, base->Compare(d, v, swapped));
+      return IfVecThenElse(DupOdd(cmp), swapped, v);
+    }
+#endif
     Sort2<PairLayout::kMirrored>(d, v, swapped);
     return base->OddEvenKeys(swapped, v);
-#endif
   }
 
   // (See above - we use Sort2 for non-64-bit types.)
