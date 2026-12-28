@@ -1476,6 +1476,14 @@ encoding depends on the platform).
     readable, but only `(Lanes(D()) + 7) / 8` need be initialized. Any unused
     bits (happens if `Lanes(D()) < 8`) are treated as if they were zero.
 
+*   <code>M **MaskFromBits**(D, uint64_t bits)</code>: returns a mask with lane
+    `i` set to `((bits >> i) & 1) != 0` for `0 <= i < Lanes(D())`, ignoring any
+    unused upper bits (`i >= Lanes(D())`, treated as zero). This is the inverse
+    of `BitsFromMask` and avoids passing an 8-byte buffer to `LoadMaskBits`.
+    Only available when `MaxLanes(D()) <= 64` (all vectors when
+    `HWY_MAX_BYTES <= 64`, plus `CappedTag`/`FixedTag` or sufficiently wide
+    lane types with at most 64 lanes on scalable targets).
+
 *   <code>M **Dup128MaskFromMaskBits**(D d, unsigned mask_bits)</code>: returns
     a mask with lane `i` set to `((mask_bits >> (i & (16 / sizeof(T) - 1))) & 1)
     != 0`.

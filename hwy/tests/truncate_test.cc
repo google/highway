@@ -43,12 +43,15 @@ struct TestTruncateTo {
   template <typename From, typename To, class D,
             hwy::EnableIf<IsSupportedTruncation<From, To, D>()>* = nullptr>
   HWY_NOINLINE void testTo(From, To, const D d) {
-    constexpr uint32_t base = 0xFA578D00;
+    constexpr uint64_t kBases[] = {0xDEADBEEFFA578D00ull,
+                                   0x7EDCBA98765432F0ull};
     const Rebind<To, D> dTo;
-    const Vec<D> src = Iota(d, base & hwy::LimitsMax<From>());
-    const Vec<decltype(dTo)> expected = Iota(dTo, base & hwy::LimitsMax<To>());
-    const VFromD<decltype(dTo)> actual = TruncateTo(dTo, src);
-    HWY_ASSERT_VEC_EQ(dTo, expected, actual);
+    for (const uint64_t base : kBases) {
+      const Vec<D> src = Iota(d, static_cast<From>(base));
+      const Vec<decltype(dTo)> expected = Iota(dTo, static_cast<To>(base));
+      const VFromD<decltype(dTo)> actual = TruncateTo(dTo, src);
+      HWY_ASSERT_VEC_EQ(dTo, expected, actual);
+    }
   }
 
   template <typename T, class D>

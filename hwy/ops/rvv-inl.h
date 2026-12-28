@@ -6510,6 +6510,29 @@ HWY_API MFromD<D> Dup128MaskFromMaskBits(D d, unsigned mask_bits) {
 #endif
 }
 
+// ------------------------------ MaskFromBits
+
+template <class D, HWY_IF_LANES_LE_D(D, 64)>
+HWY_API MFromD<D> MaskFromBits(D d, uint64_t mask_bits) {
+  constexpr size_t kN = HWY_MAX_LANES_D(D);
+  HWY_IF_CONSTEXPR(kN < 64) {
+    mask_bits &= (~uint64_t{0}) >> (64 - kN);
+  }
+#if HWY_COMPILER_CLANG >= 1700 || HWY_COMPILER_GCC_ACTUAL >= 1400
+  // VLEN >= 128 and HWY_HAVE_INTEGER64 == 1, so element 0 of u64m1 holds all
+  // 64 mask bits (LSB first, matching vbool*).
+  const vuint64m1_t v64 =
+      __riscv_vmv_s_x_u64m1(LittleEndianFromNative(mask_bits), 1);
+  return detail::RvvVmmv(detail::U8MaskBitsVecToMask(
+      d, __riscv_vreinterpret_v_u64m1_u8m1(v64)));
+#else
+  const uint64_t le = LittleEndianFromNative(mask_bits);
+  uint8_t bytes[8];
+  CopyBytes<8>(&le, bytes);
+  return LoadMaskBits(d, bytes);
+#endif
+}
+
 // ------------------------------ SetMask
 
 #ifdef HWY_NATIVE_SET_MASK

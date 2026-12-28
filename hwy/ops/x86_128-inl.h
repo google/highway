@@ -13374,7 +13374,10 @@ HWY_API VFromD<DTo> TruncateTo(DTo /* tag */, Vec128<From, 1> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 2), HWY_IF_U8_D(D)>
 HWY_API VFromD<D> TruncateTo(D d, Vec128<uint64_t> v) {
-#if HWY_TARGET == HWY_SSE2
+#if HWY_TARGET <= HWY_AVX3
+  (void)d;
+  return VFromD<D>{_mm_cvtepi64_epi8(v.raw)};
+#elif HWY_TARGET == HWY_SSE2
   const Vec128<uint8_t, 1> lo{v.raw};
   const Vec128<uint8_t, 1> hi{_mm_unpackhi_epi64(v.raw, v.raw)};
   return Combine(d, hi, lo);
@@ -13390,7 +13393,10 @@ HWY_API VFromD<D> TruncateTo(D d, Vec128<uint64_t> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 4), HWY_IF_U16_D(D)>
 HWY_API VFromD<D> TruncateTo(D d, Vec128<uint64_t> v) {
-#if HWY_TARGET == HWY_SSE2
+#if HWY_TARGET <= HWY_AVX3
+  (void)d;
+  return VFromD<D>{_mm_cvtepi64_epi16(v.raw)};
+#elif HWY_TARGET == HWY_SSE2
   const Vec128<uint16_t, 1> lo{v.raw};
   const Vec128<uint16_t, 1> hi{_mm_unpackhi_epi64(v.raw, v.raw)};
   return Combine(d, hi, lo);
@@ -13406,17 +13412,21 @@ HWY_API VFromD<D> TruncateTo(D d, Vec128<uint64_t> v) {
 
 template <class D, HWY_IF_V_SIZE_D(D, 8), HWY_IF_U32_D(D)>
 HWY_API VFromD<D> TruncateTo(D /* tag */, Vec128<uint64_t> v) {
+  // Prefer vpshufd over vpmovqd even on AVX3 (lower latency, smaller encoding).
   return VFromD<D>{_mm_shuffle_epi32(v.raw, 0x88)};
 }
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 4), HWY_IF_U8_D(D)>
 HWY_API VFromD<D> TruncateTo(D /* tag */, VFromD<Rebind<uint32_t, D>> v) {
+#if HWY_TARGET <= HWY_AVX3
+  return VFromD<D>{_mm_cvtepi32_epi8(v.raw)};
+#elif HWY_TARGET == HWY_SSE2
   const DFromV<decltype(v)> du32;
-#if HWY_TARGET == HWY_SSE2
   const RebindToSigned<decltype(du32)> di32;
   const Rebind<uint8_t, decltype(di32)> du8;
   return DemoteTo(du8, BitCast(di32, ShiftRight<24>(ShiftLeft<24>(v))));
 #else
+  const DFromV<decltype(v)> du32;
   const Repartition<uint8_t, decltype(du32)> d;
   alignas(16) static constexpr uint8_t kIdx[16] = {
       0x0u, 0x4u, 0x8u, 0xCu, 0x0u, 0x4u, 0x8u, 0xCu,
@@ -13427,14 +13437,17 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, VFromD<Rebind<uint32_t, D>> v) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 8), HWY_IF_U16_D(D)>
 HWY_API VFromD<D> TruncateTo(D /* tag */, VFromD<Rebind<uint32_t, D>> v) {
+#if HWY_TARGET <= HWY_AVX3
+  return VFromD<D>{_mm_cvtepi32_epi16(v.raw)};
+#elif HWY_TARGET == HWY_SSE2
   const DFromV<decltype(v)> du32;
-#if HWY_TARGET == HWY_SSE2
   const RebindToSigned<decltype(du32)> di32;
   const Rebind<uint16_t, decltype(di32)> du16;
   const RebindToSigned<decltype(du16)> di16;
   return BitCast(
       du16, DemoteTo(di16, ShiftRight<16>(BitCast(di32, ShiftLeft<16>(v)))));
 #else
+  const DFromV<decltype(v)> du32;
   const Repartition<uint16_t, decltype(du32)> d;
   return LowerHalf(ConcatEven(d, BitCast(d, v), BitCast(d, v)));
 #endif
@@ -13442,14 +13455,17 @@ HWY_API VFromD<D> TruncateTo(D /* tag */, VFromD<Rebind<uint32_t, D>> v) {
 
 template <class D, HWY_IF_V_SIZE_LE_D(D, 8), HWY_IF_U8_D(D)>
 HWY_API VFromD<D> TruncateTo(D /* tag */, VFromD<Rebind<uint16_t, D>> v) {
+#if HWY_TARGET <= HWY_AVX3
+  return VFromD<D>{_mm_cvtepi16_epi8(v.raw)};
+#elif HWY_TARGET == HWY_SSE2
   const DFromV<decltype(v)> du16;
-#if HWY_TARGET == HWY_SSE2
   const RebindToSigned<decltype(du16)> di16;
   const Rebind<uint8_t, decltype(di16)> du8;
   const RebindToSigned<decltype(du8)> di8;
   return BitCast(du8,
                  DemoteTo(di8, ShiftRight<8>(BitCast(di16, ShiftLeft<8>(v)))));
 #else
+  const DFromV<decltype(v)> du16;
   const Repartition<uint8_t, decltype(du16)> d;
   return LowerHalf(ConcatEven(d, BitCast(d, v), BitCast(d, v)));
 #endif
@@ -15057,6 +15073,32 @@ HWY_API MFromD<D> LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
   return detail::LoadMaskBits128(d, mask_bits);
 #endif
 }
+
+// ------------------------------ MaskFromBits
+
+#if HWY_TARGET <= HWY_AVX3
+// Generic for all vector lengths.
+template <class D, HWY_IF_LANES_LE_D(D, 64)>
+HWY_API MFromD<D> MaskFromBits(D /* tag */, uint64_t mask_bits) {
+  using M = MFromD<D>;
+  using Raw = typename M::Raw;
+  constexpr size_t kN = HWY_MAX_LANES_D(D);
+  HWY_IF_CONSTEXPR(kN < 8 * sizeof(Raw)) {
+    // Avoid `1ull << kN` so kN == 64 does not warn when HWY_IF_CONSTEXPR is if.
+    mask_bits &= (~uint64_t{0}) >> (64 - kN);
+  }
+  return M{static_cast<Raw>(mask_bits)};
+}
+#else
+template <class D, HWY_IF_V_SIZE_LE_D(D, 16)>
+HWY_API MFromD<D> MaskFromBits(D d, uint64_t mask_bits) {
+  constexpr size_t kN = MaxLanes(d);
+  HWY_IF_CONSTEXPR(kN * sizeof(TFromD<D>) < 16) {
+    mask_bits &= (uint64_t{1} << kN) - 1;
+  }
+  return detail::LoadMaskBits128(d, mask_bits);
+}
+#endif
 
 // ------------------------------ Dup128MaskFromMaskBits
 

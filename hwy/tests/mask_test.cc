@@ -123,6 +123,94 @@ HWY_NOINLINE void TestAllBitsFromMask() {
   ForAllTypes(ForPartialVectors<TestBitsFromMask>());
 }
 
+struct TestMaskFromBits {
+  template <class D, class TI>
+  static HWY_INLINE void Check(D d, TI* HWY_RESTRICT lanes, size_t N,
+                               uint64_t valid, uint64_t input_bits) {
+    const Rebind<TI, D> di;
+    const uint64_t expected_bits = input_bits & valid;
+    size_t expected_count = 0;
+    intptr_t expected_first = -1;
+    intptr_t expected_last = -1;
+    for (size_t i = 0; i < N; ++i) {
+      const bool is_set = ((expected_bits >> i) & 1u) != 0;
+      lanes[i] = is_set ? TI(1) : TI(0);
+      if (is_set) {
+        if (expected_first < 0) expected_first = static_cast<intptr_t>(i);
+        expected_last = static_cast<intptr_t>(i);
+        ++expected_count;
+      }
+    }
+
+    const Mask<D> expected =
+        RebindMask(d, Gt(Load(di, lanes), Zero(di)));
+    const Mask<D> actual = MaskFromBits(d, input_bits);
+    HWY_ASSERT_MASK_EQ(d, expected, actual);
+    HWY_ASSERT_EQ(expected_count, CountTrue(d, actual));
+    HWY_ASSERT_EQ(expected_count == 0, AllFalse(d, actual));
+    HWY_ASSERT_EQ(expected_count == N, AllTrue(d, actual));
+    HWY_ASSERT_EQ(expected_first, FindFirstTrue(d, actual));
+    HWY_ASSERT_EQ(expected_last, FindLastTrue(d, actual));
+
+    uint8_t stored[8] = {};
+    const size_t num_bytes = StoreMaskBits(d, actual, stored);
+    HWY_ASSERT_EQ((N + 7) / 8, num_bytes);
+    uint64_t stored_bits = 0;
+    CopyBytes<8>(stored, &stored_bits);
+    HWY_ASSERT_EQ(expected_bits, NativeFromLittleEndian(stored_bits));
+
+#if HWY_MAX_BYTES <= 64
+    HWY_ASSERT_EQ(expected_bits, BitsFromMask(d, actual));
+#endif
+  }
+
+  template <class T, class D, HWY_IF_LANES_GT_D(D, 64)>
+  HWY_NOINLINE void operator()(T /*unused*/, D /*d*/) {}
+
+  template <class T, class D, HWY_IF_LANES_LE_D(D, 64)>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    using TI = MakeSigned<T>;
+    const size_t N = Lanes(d);
+    HWY_ASSERT(N >= 1 && N <= 64);
+    const uint64_t valid = (~uint64_t{0}) >> (64 - N);
+    auto lanes = AllocateAligned<TI>(N);
+    HWY_ASSERT(lanes);
+
+    // Boundary cases, including all unused upper bits set.
+    Check(d, lanes.get(), N, valid, uint64_t{0});
+    Check(d, lanes.get(), N, valid, ~uint64_t{0});
+    Check(d, lanes.get(), N, valid, ~valid);
+    Check(d, lanes.get(), N, valid, uint64_t{1});
+    Check(d, lanes.get(), N, valid, uint64_t{1} << (N - 1));
+    Check(d, lanes.get(), N, valid, uint64_t{0xAAAAAAAAAAAAAAAAull});
+    Check(d, lanes.get(), N, valid, uint64_t{0x5555555555555555ull});
+
+    RandomState rng;
+    for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      const uint64_t bits = rng();
+      Check(d, lanes.get(), N, valid, bits);
+      Check(d, lanes.get(), N, valid, bits | ~valid);
+    }
+  }
+};
+
+#if HWY_HAVE_SCALABLE
+// Also cover CappedTag<T, 64> when MaxLanes(d) > Lanes(d) (e.g. 128-bit VL).
+struct TestMaskFromBitsCapped64 {
+  template <class T>
+  HWY_NOINLINE void operator()(T t) const {
+    TestMaskFromBits()(t, CappedTag<T, 64>());
+  }
+};
+#endif
+
+HWY_NOINLINE void TestAllMaskFromBits() {
+  ForAllTypes(ForPartialVectors<TestMaskFromBits>());
+#if HWY_HAVE_SCALABLE
+  ForAllTypes(TestMaskFromBitsCapped64());
+#endif
+}
+
 struct TestAllTrueFalse {
   template <class T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
@@ -396,6 +484,7 @@ HWY_BEFORE_TEST(HwyMaskTest);
 HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllMaskFromVec);
 HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllVecFromMask);
 HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllBitsFromMask);
+HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllMaskFromBits);
 HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllAllTrueFalse);
 HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllCountTrue);
 HWY_EXPORT_AND_TEST_P(HwyMaskTest, TestAllFindFirstTrue);

@@ -5861,6 +5861,74 @@ HWY_INLINE svbool_t LoadMaskBits(D /* tag */,
   return TestBit(vbits, bit);
 }
 
+// ------------------------------ MaskFromBits
+
+template <class D, HWY_IF_T_SIZE_D(D, 1), HWY_IF_LANES_LE_D(D, 64)>
+HWY_API svbool_t MaskFromBits(D /* tag */, uint64_t mask_bits) {
+  const RebindToUnsigned<D> du;
+  const svbool_t pg = detail::MakeMask(du);
+  const svuint8_t bit =
+      svdupq_n_u8(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) <= 8) {
+    const svuint8_t rep8 = svdup_n_u8(static_cast<uint8_t>(mask_bits));
+    return svcmpne_n_u8(pg, svand_u8_x(pg, rep8, bit), 0);
+  } else {
+    const svuint8_t bytes =
+        svreinterpret_u8_u64(svdup_n_u64(LittleEndianFromNative(mask_bits)));
+    const svuint8_t rep8 =
+        svtbl_u8(bytes, svlsr_n_u8_x(pg, svindex_u8(0, 1), 3));
+    return svcmpne_n_u8(pg, svand_u8_x(pg, rep8, bit), 0);
+  }
+}
+
+template <class D, HWY_IF_T_SIZE_D(D, 2), HWY_IF_LANES_LE_D(D, 64)>
+HWY_API svbool_t MaskFromBits(D /* tag */, uint64_t mask_bits) {
+  const RebindToUnsigned<D> du;
+  const svbool_t pg = detail::MakeMask(du);
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) <= 16) {
+    const svuint16_t vbits = svdup_n_u16(static_cast<uint16_t>(mask_bits));
+    const svuint16_t bit = svlsl_u16_x(pg, svdup_n_u16(1), svindex_u16(0, 1));
+    return svcmpne_n_u16(pg, svand_u16_x(pg, vbits, bit), 0);
+  } else {
+    const svuint8_t bytes =
+        svreinterpret_u8_u64(svdup_n_u64(LittleEndianFromNative(mask_bits)));
+    const svuint8_t rep16 =
+        svtbl_u8(bytes, svlsr_n_u8_x(svptrue_b8(), svindex_u8(0, 1), 4));
+    const svuint16_t bit = svdupq_n_u16(1, 2, 4, 8, 16, 32, 64, 128);
+    return svcmpne_n_u16(pg, svand_u16_x(pg, svreinterpret_u16_u8(rep16), bit),
+                         0);
+  }
+}
+
+template <class D, HWY_IF_T_SIZE_D(D, 4), HWY_IF_LANES_LE_D(D, 64)>
+HWY_API svbool_t MaskFromBits(D /* tag */, uint64_t mask_bits) {
+  const RebindToUnsigned<D> du;
+  const svbool_t pg = detail::MakeMask(du);
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) <= 32) {
+    const svuint32_t vbits = svdup_n_u32(static_cast<uint32_t>(mask_bits));
+    const svuint32_t bit = svlsl_u32_x(pg, svdup_n_u32(1), svindex_u32(0, 1));
+    return svcmpne_n_u32(pg, svand_u32_x(pg, vbits, bit), 0);
+  } else {
+    const svuint8_t bytes =
+        svreinterpret_u8_u64(svdup_n_u64(LittleEndianFromNative(mask_bits)));
+    const svuint8_t rep32 =
+        svtbl_u8(bytes, svlsr_n_u8_x(svptrue_b8(), svindex_u8(0, 1), 5));
+    const svuint32_t bit = svlsl_u32_x(
+        pg, svdup_n_u32(1), svand_n_u32_x(pg, svindex_u32(0, 1), 7));
+    return svcmpne_n_u32(pg, svand_u32_x(pg, svreinterpret_u32_u8(rep32), bit),
+                         0);
+  }
+}
+
+template <class D, HWY_IF_T_SIZE_D(D, 8), HWY_IF_LANES_LE_D(D, 64)>
+HWY_API svbool_t MaskFromBits(D /* tag */, uint64_t mask_bits) {
+  const RebindToUnsigned<D> du;
+  const svbool_t pg = detail::MakeMask(du);
+  const svuint64_t vbits = svdup_n_u64(mask_bits);
+  const svuint64_t bit = svlsl_u64_x(pg, svdup_n_u64(1), svindex_u64(0, 1));
+  return svcmpne_n_u64(pg, svand_u64_x(pg, vbits, bit), 0);
+}
+
 // ------------------------------ Dup128MaskFromMaskBits
 
 template <class D, HWY_IF_T_SIZE_D(D, 1), HWY_IF_V_SIZE_LE_D(D, 8)>
