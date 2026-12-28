@@ -4769,6 +4769,9 @@ HWY_API V Compress(V v, svbool_t mask) {
 
 template <class D, HWY_IF_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> Compress(D d, VFromD<D> v, svbool_t mask) {
+  // A single lane has nothing to move.
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) == 1) { return v; }
+
   // Undefined upper lanes of `mask` would move lanes from there into the result
   // if CompressIsPartition.
   HWY_IF_CONSTEXPR(CompressIsPartition<TFromD<D>>::value &&
@@ -4909,7 +4912,9 @@ HWY_API V CompressNot(V v, svbool_t mask) {
 
 template <class D, HWY_IF_T_SIZE_D(D, 8)>
 HWY_API VFromD<D> CompressNot(D d, VFromD<D> v, const svbool_t mask) {
-  // As in Compress, ignore the undefined upper lanes of `mask`.
+  // As in Compress, handle a single lane and ignore the undefined upper lanes of
+  // `mask`.
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) == 1) { return v; }
   HWY_IF_CONSTEXPR(CompressIsPartition<TFromD<D>>::value &&
                    !detail::IsFull(d)) {
     return Compress(v, AndNot(mask, detail::MakeMask(d)));
