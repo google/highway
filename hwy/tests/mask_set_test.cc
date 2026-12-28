@@ -320,6 +320,11 @@ struct TestDup128MaskFromMaskBits {
       const auto m = Dup128MaskFromMaskBits(d, code);
       HWY_ASSERT_VEC_EQ(di, expected.get(), VecFromMask(di, RebindMask(di, m)));
       HWY_ASSERT_MASK_EQ(d, expected_mask, m);
+
+      // Bits beyond the block are ignored.
+      const auto m2 =
+          Dup128MaskFromMaskBits(d, code | (~0u << kLanesPer16ByteBlock));
+      HWY_ASSERT_MASK_EQ(d, expected_mask, m2);
     }
   }
 };
