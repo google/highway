@@ -411,19 +411,26 @@ struct TestMaskedReduceSum {
     for (size_t i = 0; i < N; ++i) {
       v2_lanes[i] = ConvertScalarTo<T>(2 + i % period);
     }
-    const Vec<D> v2 = Load(d, v2_lanes.get());
+    // Nonzero upper lanes to detect if they are included in the sum.
+    const Vec<D> v2 = IfThenElse(FirstN(d, N), Load(d, v2_lanes.get()),
+                                 Set(d, ConvertScalarTo<T>(1)));
 
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
       T expected = 0;
+      // Alternate between Gt and Eq so inactive upper lanes in partial vectors
+      // are also tested with mask=true (Eq(0, 0) is true in upper lanes).
+      const bool use_eq = (rep & 1) != 0;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-        if (bool_lanes[i]) {
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
+        if (is_true) {
           expected = ConvertScalarTo<T>(expected + v2_lanes[i]);
         }
       }
 
       const auto mask_i = Load(di, bool_lanes.get());
-      const Mask<D> mask = RebindMask(d, Gt(mask_i, Zero(di)));
+      const Mask<D> mask =
+          RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
 
       // If all elements are disabled the result is implementation defined
       if (AllFalse(d, mask)) {
@@ -454,15 +461,20 @@ struct TestMaskedReduceMin {
 
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
       T expected = hwy::PositiveInfOrHighestValue<T>();
+      // Alternate between Gt and Eq so inactive upper lanes in partial vectors
+      // are also tested with mask=true (Eq(0, 0) is true in upper lanes).
+      const bool use_eq = (rep & 1) != 0;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-        if (bool_lanes[i]) {
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
+        if (is_true) {
           expected = ConvertScalarTo<T>(HWY_MIN(expected, ExtractLane(v2, i)));
         }
       }
 
       const Vec<decltype(di)> mask_i = Load(di, bool_lanes.get());
-      const Mask<D> mask = RebindMask(d, Gt(mask_i, Zero(di)));
+      const Mask<D> mask =
+          RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
 
       // If all elements are disabled, the result is implementation defined.
       if (AllFalse(d, mask)) continue;
@@ -491,15 +503,20 @@ struct TestMaskedReduceMax {
 
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
       T expected = NegativeInfOrLowestValue<T>();
+      // Alternate between Gt and Eq so inactive upper lanes in partial vectors
+      // are also tested with mask=true (Eq(0, 0) is true in upper lanes).
+      const bool use_eq = (rep & 1) != 0;
       for (size_t i = 0; i < N; ++i) {
-        bool_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-        if (bool_lanes[i]) {
+        const bool is_true = (Random32(&rng) & 1024) != 0;
+        bool_lanes[i] = (is_true != use_eq) ? TI(1) : TI(0);
+        if (is_true) {
           expected = ConvertScalarTo<T>(HWY_MAX(expected, ExtractLane(v2, i)));
         }
       }
 
       const auto mask_i = Load(di, bool_lanes.get());
-      const Mask<D> mask = RebindMask(d, Gt(mask_i, Zero(di)));
+      const Mask<D> mask =
+          RebindMask(d, use_eq ? Eq(mask_i, Zero(di)) : Gt(mask_i, Zero(di)));
 
       // If all elements are disabled, the result is implementation defined.
       if (AllFalse(d, mask)) continue;

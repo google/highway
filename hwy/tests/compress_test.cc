@@ -91,11 +91,16 @@ struct TestCompress {
 
       // Each lane should have a chance of having mask=true.
       for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+        // Alternate between Gt and Eq so inactive upper lanes in partial
+        // vectors are also tested with mask=true (Eq(0, 0) is true in upper
+        // lanes).
+        const bool use_eq = (rep & 1) != 0;
+        const TI mask_true = use_eq ? TI(0) : TI(1);
         size_t expected_pos = 0;
         for (size_t i = 0; i < N; ++i) {
           in_lanes[i] = RandomFiniteValue<T>(&rng);
           mask_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
-          if (mask_lanes[i] > 0) {
+          if (mask_lanes[i] == mask_true) {
             expected[expected_pos++] = in_lanes[i];
           }
           garbage[i] = static_cast<TU>(Random64(&rng));
@@ -107,7 +112,7 @@ struct TestCompress {
           // moved to the back of the vector (highest indices).
           size_t extra = expected_pos;
           for (size_t i = 0; i < N; ++i) {
-            if (mask_lanes[i] == 0) {
+            if (mask_lanes[i] != mask_true) {
               expected[extra++] = in_lanes[i];
             }
           }
@@ -118,16 +123,21 @@ struct TestCompress {
           num_to_check = expected_pos;
         }
 
+        // Without the `d` argument, SVE does not know which lanes are inactive.
+        const size_t num_to_check_no_d = use_eq ? expected_pos : num_to_check;
+
         const auto in = Load(d, in_lanes.get());
+        const auto bools = Load(di, mask_lanes.get());
         const auto mask =
-            RebindMask(d, Gt(Load(di, mask_lanes.get()), Zero(di)));
+            RebindMask(d, use_eq ? Eq(bools, Zero(di)) : Gt(bools, Zero(di)));
         StoreMaskBits(d, mask, bits.get());
 
         // Compress
         ZeroBytes(actual_u, N * sizeof(T));
         StoreU(Compress(in, mask), d, actual_u);
-        CheckStored(d, di, "Compress", expected_pos, expected_pos, num_to_check,
-                    in_lanes, mask_lanes, expected, actual_u, __LINE__);
+        CheckStored(d, di, "Compress", expected_pos, expected_pos,
+                    num_to_check_no_d, in_lanes, mask_lanes, expected, actual_u,
+                    __LINE__);
 
         ZeroBytes(actual_u, N * sizeof(T));
         StoreU(Compress(d, in, mask), d, actual_u);
@@ -138,7 +148,7 @@ struct TestCompress {
         ZeroBytes(actual_u, N * sizeof(T));
         StoreU(CompressNot(in, Not(mask)), d, actual_u);
         CheckStored(d, di, "CompressNot", expected_pos, expected_pos,
-                    num_to_check, in_lanes, mask_lanes, expected, actual_u,
+                    num_to_check_no_d, in_lanes, mask_lanes, expected, actual_u,
                     __LINE__);
 
         ZeroBytes(actual_u, N * sizeof(T));
@@ -287,6 +297,9 @@ struct TestPartition {
 
     // Each lane should have a chance of having mask=true.
     for (size_t rep = 0; rep < AdjustedReps(200); ++rep) {
+      // As in TestCompress.
+      const bool use_eq = (rep & 1) != 0;
+      const TI mask_true = use_eq ? TI(0) : TI(1);
       for (size_t i = 0; i < N; ++i) {
         in_lanes[i] = RandomFiniteValue<T>(&rng);
         mask_lanes[i] = (Random32(&rng) & 1024) ? TI(1) : TI(0);
@@ -294,19 +307,21 @@ struct TestPartition {
 
       size_t expected_pos = 0;
       for (size_t i = 0; i < N; ++i) {
-        if (mask_lanes[i] != 0) {
+        if (mask_lanes[i] == mask_true) {
           expected[expected_pos++] = in_lanes[i];
         }
       }
 
       for (size_t i = 0; i < N && expected_pos < N; ++i) {
-        if (mask_lanes[i] == 0) {
+        if (mask_lanes[i] != mask_true) {
           expected[expected_pos++] = in_lanes[i];
         }
       }
 
       const auto in = Load(d, in_lanes.get());
-      const auto mask = RebindMask(d, Gt(Load(di, mask_lanes.get()), Zero(di)));
+      const auto bools = Load(di, mask_lanes.get());
+      const auto mask =
+          RebindMask(d, use_eq ? Eq(bools, Zero(di)) : Gt(bools, Zero(di)));
 
       HWY_ASSERT_VEC_EQ(d, expected.get(), Partition(d, in, mask));
     }
