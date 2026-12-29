@@ -4979,6 +4979,38 @@ HWY_API V Shuffle0123(const V v) {
 
 // ------------------------------ TableLookupBytes
 
+namespace detail {
+
+// Slower version of TableLookupBytes for more than 256 lanes, whose indices do
+// not fit in 8 bits. `dt8` is the tag of the original table, before `vt` was
+// extended to the LMUL of `d8`.
+template <class D8, class DT8, HWY_IF_POW2_LE_D(D8, 2)>
+HWY_INLINE VFromD<D8> TableLookupBytes16(D8 d8, DT8 dt8, VFromD<D8> vt,
+                                         VFromD<D8> vi) {
+  const Rebind<uint16_t, decltype(d8)> du16;
+  auto offsets = OffsetsOf128BitBlocks(d8, Iota0(du16));
+  // As in TableLookupBytes, wrap around if the table is shorter.
+  if (dt8.Pow2() < d8.Pow2()) {
+    offsets = AndS(offsets, static_cast<uint16_t>(Lanes(dt8) - 1));
+  }
+  return TableLookupLanes16(vt, Add(PromoteTo(du16, vi), offsets));
+}
+
+// Max LMUL: split into halves.
+template <class D8, class DT8, HWY_IF_POW2_GT_D(D8, 2)>
+HWY_INLINE VFromD<D8> TableLookupBytes16(D8 d8, DT8 dt8, VFromD<D8> vt,
+                                         VFromD<D8> vi) {
+  const Half<decltype(d8)> dh;
+  const VFromD<decltype(dh)> vt_lo = LowerHalf(dh, vt);
+  // If the table is shorter, it fits in the lower half.
+  VFromD<decltype(dh)> vt_hi = vt_lo;
+  if (dt8.Pow2() == d8.Pow2()) vt_hi = UpperHalf(dh, vt);
+  return Combine(d8, TableLookupBytes16(dh, dt8, vt_hi, UpperHalf(dh, vi)),
+                 TableLookupBytes16(dh, dt8, vt_lo, LowerHalf(dh, vi)));
+}
+
+}  // namespace detail
+
 template <class VT, class VI>
 HWY_API VI TableLookupBytes(const VT vt, const VI vi) {
   const DFromV<VT> dt;  // T=table, I=index.
@@ -4994,6 +5026,11 @@ HWY_API VI TableLookupBytes(const VT vt, const VI vi) {
   const Simd<uint8_t, MaxLanes(di8), HWY_MAX(kPow2T, kPow2I)> dm8;  // m=max
   const auto vmt = detail::ChangeLMUL(dm8, BitCast(dt8, vt));
   const auto vmi = detail::ChangeLMUL(dm8, BitCast(di8, vi));
+  // 8-bit lane indices would wrap around.
+  if (HWY_UNLIKELY(MaxLanes(dm8) > 256 && Lanes(dm8) > 256)) {
+    return BitCast(di, detail::ChangeLMUL(di8, detail::TableLookupBytes16(
+                                                   dm8, dt8, vmt, vmi)));
+  }
   auto offsets = detail::OffsetsOf128BitBlocks(dm8, detail::Iota0(dm8));
   // If the table is shorter, wrap around offsets so they do not reference
   // undefined lanes in the newly extended vmt.

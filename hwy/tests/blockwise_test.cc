@@ -133,10 +133,8 @@ struct TestTableLookupBytes {
         // Note that block + index may exceed NT8 on RVV, which is fine because
         // the operation uses the larger of the table and index vector size.
         HWY_ASSERT(block + index < HWY_MAX(N8, NT8));
-        // For large vectors, the lane index may wrap around due to block,
-        // also wrap around after 8-bit overflow.
-        expected_bytes[block + i] =
-            in_bytes[(block + index) % HWY_MIN(NT8, 256)];
+        // The lane index may wrap around if the table is shorter.
+        expected_bytes[block + i] = in_bytes[(block + index) % NT8];
       }
     }
     {

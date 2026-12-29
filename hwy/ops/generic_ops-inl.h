@@ -8976,6 +8976,14 @@ HWY_INLINE IndicesFromD<D> TblLookupPer4LaneBlkShufIdx(D d, const uint32_t idx3,
 
 template <class V, HWY_PER_4_BLK_TBL_LOOKUP_LANES_ENABLE(DFromV<V>)>
 HWY_INLINE V Per4LaneBlkShufDoTblLookup(V v, IndicesFromD<DFromV<V>> idx) {
+#if HWY_TARGET == HWY_RVV
+  const DFromV<V> d;
+  if (HWY_UNLIKELY(sizeof(TFromV<V>) == 1 && Lanes(d) > 256)) {
+    // 8-bit lane indices wrapped around, but are still correct within blocks.
+    const Repartition<uint8_t, decltype(d)> du8;
+    return BitCast(d, TableLookupBytes(v, AndS(BitCast(du8, idx), 15)));
+  }
+#endif
   return TableLookupLanes(v, idx);
 }
 
