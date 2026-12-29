@@ -797,6 +797,157 @@ struct TestCLMul {
 
 HWY_NOINLINE void TestAllCLMul() { ForGEVectors<128, TestCLMul>()(uint64_t()); }
 
+uint16_t ScalarCLMul8(uint8_t a, uint8_t b) {
+  uint32_t product = 0;
+  for (int bit = 0; bit < 8; ++bit) {
+    if ((b >> bit) & 1) product ^= static_cast<uint32_t>(a) << bit;
+  }
+  return static_cast<uint16_t>(product);
+}
+
+// Calls func(a, b) with arrays of N u8. Covers all pairs unless AdjustedReps
+// reduces the number of repetitions.
+template <class Func>
+void ForeachCLMul8Input(size_t N, const Func& func) {
+  auto a = AllocateAligned<uint8_t>(N);
+  auto b = AllocateAligned<uint8_t>(N);
+  HWY_ASSERT(a && b);
+
+  for (size_t pair = 0; pair < AdjustedReps(65536); pair += N) {
+    for (size_t i = 0; i < N; ++i) {
+      // Multiplying by an odd constant permutes the 16-bit pairs, so that both
+      // a and b are well-distributed even if we do not visit all pairs.
+      const size_t bits = (pair + i) * 0x9E37;
+      a[i] = static_cast<uint8_t>((bits >> 8) & 0xFF);
+      b[i] = static_cast<uint8_t>(bits & 0xFF);
+    }
+    func(a.get(), b.get());
+  }
+
+  RandomState rng;
+  for (size_t rep = 0; rep < AdjustedReps(1000); ++rep) {
+    for (size_t i = 0; i < N; ++i) {
+      a[i] = static_cast<uint8_t>(Random32(&rng) & 0xFF);
+      b[i] = static_cast<uint8_t>(Random32(&rng) & 0xFF);
+    }
+    func(a.get(), b.get());
+  }
+}
+
+struct TestCLMul8 {
+  template <typename T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    const size_t N = Lanes(d);
+    auto expected_lo = AllocateAligned<T>(N);
+    auto expected_hi = AllocateAligned<T>(N);
+    HWY_ASSERT(expected_lo && expected_hi);
+    ForeachCLMul8Input(N, [&](const T* in_a, const T* in_b) HWY_ATTR {
+      for (size_t i = 0; i < N; ++i) {
+        const uint16_t product = ScalarCLMul8(in_a[i], in_b[i]);
+        expected_lo[i] = static_cast<T>(product & 0xFF);
+        expected_hi[i] = static_cast<T>(product >> 8);
+      }
+      const Vec<D> a = Load(d, in_a);
+      const Vec<D> b = Load(d, in_b);
+      HWY_ASSERT_VEC_EQ(d, expected_lo.get(), CLMul(a, b));
+      HWY_ASSERT_VEC_EQ(d, expected_hi.get(), CLMulHigh(a, b));
+    });
+  }
+};
+
+HWY_NOINLINE void TestAllCLMul8() {
+  ForPartialVectors<TestCLMul8>()(uint8_t());
+}
+
+struct TestWidenCLMul {
+  template <typename T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    const Rebind<uint16_t, D> dw;
+    const size_t N = Lanes(d);
+    auto expected = AllocateAligned<uint16_t>(N);
+    HWY_ASSERT(expected);
+    ForeachCLMul8Input(N, [&](const T* in_a, const T* in_b) HWY_ATTR {
+      for (size_t i = 0; i < N; ++i) {
+        expected[i] = ScalarCLMul8(in_a[i], in_b[i]);
+      }
+      HWY_ASSERT_VEC_EQ(dw, expected.get(),
+                        WidenCLMul(dw, Load(d, in_a), Load(d, in_b)));
+    });
+  }
+};
+
+HWY_NOINLINE void TestAllWidenCLMul() {
+  ForPromoteVectors<TestWidenCLMul>()(uint8_t());
+}
+
+class TestGaloisAffine {
+  static uint8_t ScalarGaloisAffine(uint64_t matrix, uint8_t xor_mask,
+                                    uint8_t in) {
+    uint32_t out = xor_mask;
+    for (int i = 0; i < 8; ++i) {
+      const uint64_t row = (matrix >> (8 * (7 - i))) & 0xFF;
+      out ^= static_cast<uint32_t>(PopCount(row & in) & 1) << i;
+    }
+    return static_cast<uint8_t>(out);
+  }
+
+  template <uint64_t kMatrix, uint8_t kXorMask, class D>
+  static HWY_NOINLINE void TestMatrix(D d) {
+    const size_t N = Lanes(d);
+    auto in = AllocateAligned<uint8_t>(N);
+    auto expected = AllocateAligned<uint8_t>(N);
+    HWY_ASSERT(in && expected);
+    for (size_t start = 0; start < 256; start += N) {
+      for (size_t i = 0; i < N; ++i) {
+        in[i] = static_cast<uint8_t>((start + i) & 0xFF);
+        expected[i] = ScalarGaloisAffine(kMatrix, kXorMask, in[i]);
+      }
+      const Vec<D> v = Load(d, in.get());
+      HWY_ASSERT_VEC_EQ(d, expected.get(),
+                        (GaloisAffine<kMatrix, kXorMask>(v)));
+    }
+  }
+
+ public:
+  template <typename T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    constexpr uint64_t kIdentity = 0x0102040810204080ULL;
+    constexpr uint64_t kReverse = 0x8040201008040201ULL;
+    // Affine transforms of the AES S-box and its inverse
+    constexpr uint64_t kAes = 0xF1E3C78F1F3E7CF8ULL;
+    constexpr uint64_t kInvAes = 0xA44992254A942952ULL;
+
+    TestMatrix<0, 0>(d);
+    TestMatrix<0, 0xA5>(d);
+    TestMatrix<~uint64_t{0}, 0>(d);
+    TestMatrix<~uint64_t{0}, 0xFF>(d);
+    TestMatrix<kIdentity, 0>(d);
+    TestMatrix<kIdentity, 0x80>(d);
+    TestMatrix<kReverse, 0>(d);
+    TestMatrix<kReverse, 0x01>(d);
+    TestMatrix<kAes, 0x63>(d);
+    TestMatrix<kInvAes, 0x05>(d);
+    // Arbitrary, without symmetry
+    TestMatrix<0x9D3C0B57E2461AF8ULL, 0>(d);
+    TestMatrix<0x0123456789ABCDEFULL, 0x3C>(d);
+
+    // Independent of the scalar reference. kXorMask defaults to zero.
+    for (size_t start = 0; start < 256; start += Lanes(d)) {
+      const Vec<D> v = Iota(d, start);
+      HWY_ASSERT_VEC_EQ(d, v, GaloisAffine<kIdentity>(v));
+      HWY_ASSERT_VEC_EQ(d, ReverseBits(v), GaloisAffine<kReverse>(v));
+      HWY_ASSERT_VEC_EQ(d, Set(d, T{0xA5}), (GaloisAffine<0, 0xA5>(v)));
+      // The inverse transform restores the original input.
+      HWY_ASSERT_VEC_EQ(
+          d, v, (GaloisAffine<kInvAes, 0x05>(GaloisAffine<kAes, 0x63>(v))));
+    }
+  }
+};
+
+HWY_NOINLINE void TestAllGaloisAffine() {
+  ForPartialVectors<TestGaloisAffine>()(uint8_t());
+}
+
 }  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
@@ -810,6 +961,9 @@ HWY_BEFORE_TEST(HwyCryptoTest);
 HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllAES);
 HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllAESInverse);
 HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllCLMul);
+HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllCLMul8);
+HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllWidenCLMul);
+HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllGaloisAffine);
 HWY_EXPORT_AND_TEST_P(HwyCryptoTest, TestAllAESKeyGenAssist);
 HWY_AFTER_TEST();
 }  // namespace
