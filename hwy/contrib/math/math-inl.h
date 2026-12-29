@@ -1627,19 +1627,17 @@ HWY_INLINE void SinCos3(D d, TFromD<D> dp1, TFromD<D> dp2, TFromD<D> dp3,
 
   sign_bit_sin = Xor(sign_bit_sin, swap_sign_bit_sin);
 
-  /* Evaluate the first polynomial  (0 <= x <= Pi/4) */
+  /* Evaluate the first polynomial (0 <= x <= Pi/4) using Estrin's scheme */
   V z = Mul(x, x);
+  V z2 = Mul(z, z);
 
-  y = MulAdd(cos_p0, z, cos_p1);
-  y = MulAdd(y, z, cos_p2);
-  y = Mul(y, z);
-  y = Mul(y, z);
-  y = NegMulAdd(z, Set(d, 0.5f), y);
-  y = Add(y, Set(d, 1));
+  y = MulAdd(cos_p0, z2, MulAdd(cos_p1, z, cos_p2));
+  y = Mul(y, z2);
+  y = NegMulAdd(z, Set(d, static_cast<T>(0.5)), y);
+  y = Add(y, Set(d, static_cast<T>(1)));
 
-  /* Evaluate the second polynomial  (Pi/4 <= x <= 0) */
-  V y2 = MulAdd(sin_p0, z, sin_p1);
-  y2 = MulAdd(y2, z, sin_p2);
+  /* Evaluate the second polynomial (Pi/4 <= x <= 0) using Estrin's scheme */
+  V y2 = MulAdd(sin_p0, z2, MulAdd(sin_p1, z, sin_p2));
   y2 = Mul(y2, z);
   y2 = MulAdd(y2, x, x);
 
@@ -1666,7 +1664,6 @@ HWY_INLINE void SinCos6(D d, TFromD<D> dp1, TFromD<D> dp2, TFromD<D> dp3,
   static constexpr size_t bits = sizeof(TI) * 8;
   const VI sign_mask = SignBit(di);
   const VI ci_0 = Zero(di);
-  const VI ci_1 = Set(di, 1);
   const VI ci_2 = Set(di, 2);
   const VI ci_4 = Set(di, 4);
   const V cos_p0 = Set(d, ConvertScalarTo<T>(-1.13585365213876817300E-11));
@@ -1701,13 +1698,25 @@ HWY_INLINE void SinCos6(D d, TFromD<D> dp1, TFromD<D> dp2, TFromD<D> dp3,
   y = Mul(x, FOPI);
 
   /* store the integer part of y in imm2 */
+#if HWY_TARGET > HWY_AVX3 && HWY_TARGET <= HWY_SSE2
+  // On x86 SSE2..AVX2, f64<->i64 ConvertTo is emulated (~30 insns), whereas
+  // f64<->i32 DemoteTo/PromoteTo uses single native vcvttpd2dq/vcvtdq2pd.
+  // Targets with native f64<->i64 (AVX3+, AArch64 NEON) stay in 64-bit.
+  const Rebind<int32_t, D> di32;
+  const auto ci32_1 = Set(di32, int32_t{1});
+  auto q32 = DemoteTo(di32, y);
+  /* j=(j+1) & (~1) (see the cephes sources) */
+  q32 = AndNot(ci32_1, Add(q32, ci32_1));
+  y = PromoteTo(d, q32);
+  imm2 = PromoteTo(di, q32);
+#else
+  const VI ci_1 = Set(di, 1);
   imm2 = ConvertTo(di, y);
-
   /* j=(j+1) & (~1) (see the cephes sources) */
   imm2 = Add(imm2, ci_1);
   imm2 = AndNot(ci_1, imm2);
-
   y = ConvertTo(d, imm2);
+#endif
   imm4 = imm2;
 
   /* get the swap sign flag for the sine */
@@ -1734,7 +1743,7 @@ HWY_INLINE void SinCos6(D d, TFromD<D> dp1, TFromD<D> dp2, TFromD<D> dp3,
   V sign_bit_cos = BitCast(d, imm4);
   sign_bit_sin = Xor(sign_bit_sin, swap_sign_bit_sin);
 
-  /* Evaluate the first polynomial  (0 <= x <= Pi/4) */
+  /* Evaluate the first polynomial (0 <= x <= Pi/4) */
   V z = Mul(x, x);
 
   y = MulAdd(cos_p0, z, cos_p1);
@@ -1744,10 +1753,10 @@ HWY_INLINE void SinCos6(D d, TFromD<D> dp1, TFromD<D> dp2, TFromD<D> dp3,
   y = MulAdd(y, z, cos_p5);
   y = Mul(y, z);
   y = Mul(y, z);
-  y = NegMulAdd(z, Set(d, 0.5f), y);
-  y = Add(y, Set(d, 1.0f));
+  y = NegMulAdd(z, Set(d, static_cast<T>(0.5)), y);
+  y = Add(y, Set(d, static_cast<T>(1.0)));
 
-  /* Evaluate the second polynomial  (Pi/4 <= x <= 0) */
+  /* Evaluate the second polynomial (Pi/4 <= x <= 0) */
   V y2 = MulAdd(sin_p0, z, sin_p1);
   y2 = MulAdd(y2, z, sin_p2);
   y2 = MulAdd(y2, z, sin_p3);
@@ -2511,8 +2520,6 @@ HWY_INLINE V Pow(D d, V a, V b) {
   using T = TFromD<decltype(d)>;
   using TI = MakeSigned<T>;
 
-  const RebindToSigned<decltype(d)> di;
-
   const auto kZero = Zero(d);
   const auto kOne = Set(d, static_cast<T>(1));
 
@@ -2520,6 +2527,20 @@ HWY_INLINE V Pow(D d, V a, V b) {
       And(Gt(a, Set(d, NegativeInfOrLowestValue<T>())), Lt(a, kZero));
 
   const auto abs_b = Abs(b);
+#if (HWY_ARCH_X86 && HWY_TARGET > HWY_AVX3 && HWY_TARGET <= HWY_SSE4) || \
+    HWY_ARCH_ARM_A64
+  // Hardware Trunc is single-instruction on SSE4/AVX2/AArch64: b is an integer
+  // (or +-inf) iff b == Trunc(b), and an odd integer iff additionally
+  // 0.5*b != Trunc(0.5*b). Exact for all IEEE-754 floats (avoids emulated
+  // f64<->i64 ConvertTo on SSE4/AVX2).
+  const auto b_is_integer_or_inf = Eq(b, Trunc(b));
+  const auto half_b = Mul(b, Set(d, static_cast<T>(0.5)));
+  const auto b_is_odd_integer =
+      And(b_is_integer_or_inf, Ne(half_b, Trunc(half_b)));
+  const auto result_sign =
+      And(a, IfThenElseZero(b_is_odd_integer, SignBit(d)));
+#else
+  const RebindToSigned<decltype(d)> di;
   const auto b_int = ConvertTo(di, b);
   const auto b_is_integer_or_inf =
       Or(Eq(b, ConvertTo(d, b_int)), Ge(abs_b, Set(d, MantissaEnd<T>())));
@@ -2539,6 +2560,7 @@ HWY_INLINE V Pow(D d, V a, V b) {
                  And(IfThenZeroElse(Eq(b_int, Set(di, LimitsMax<TI>())), b_int),
                      IfThenElseZero(RebindMask(di, b_is_integer_or_inf),
                                     Set(di, 1))))));
+#endif
 
   // If -inf < a[i] < 0 and b[i] is not an integer or infinity, then force a2[i]
   // to NaN as the result of pow(a[i], b[i]) will be NaN in this case.
@@ -2710,14 +2732,9 @@ template <class D, class V, HWY_IF_NOT_SPECIAL_FLOAT_D(D)>
 HWY_INLINE V Cosh(const D d, V x) {
   using T = TFromD<D>;
   const V kHalf = Set(d, static_cast<T>(+0.5));
-  const V kOne = Set(d, static_cast<T>(+1.0));
-  const V kTwo = Set(d, static_cast<T>(+2.0));
-
-  const V y = Expm1(d, Abs(x));
-  const V z = Mul(Div(Add(y, kTwo), Add(y, kOne)), Mul(y, kHalf));
-
-  // cosh(x) == cosh(|x|) == (expm1(|x|) - sinh(|x|)) + 1 == (y - z) + 1
-  return Add(Sub(y, z), kOne);
+  const V e = Exp(d, Abs(x));
+  // cosh(x) == cosh(|x|) == 0.5 * e^|x| + 0.5 / e^|x| (no cancellation near 0).
+  return MulAdd(kHalf, e, Div(kHalf, e));
 }
 
 template <class D, class V>
@@ -3041,8 +3058,20 @@ HWY_INLINE V Gamma(D d, V a) {
   const V ra = Round(a);
   const V frac = Sub(a, ra);
   const V s_mag = Sin(d, Mul(kPi, frac));
+  M odd;
+#if HWY_ARCH_X86 && HWY_TARGET > HWY_AVX3 && HWY_TARGET <= HWY_SSE4
+  // Avoid emulated f64->i64 ConvertTo on SSE4/AVX2 (f32 has native cvttps2dq).
+  HWY_IF_CONSTEXPR(sizeof(T) == 8) {
+    const V half_ra = Mul(ra, kHalf);
+    odd = Ne(half_ra, Trunc(half_ra));
+  } else {
+    const RebindToSigned<decltype(d)> di;
+    odd = RebindMask(d, Ne(And(ConvertTo(di, ra), Set(di, 1)), Zero(di)));
+  }
+#else
   const RebindToSigned<decltype(d)> di;
-  const M odd = RebindMask(d, Ne(And(ConvertTo(di, ra), Set(di, 1)), Zero(di)));
+  odd = RebindMask(d, Ne(And(ConvertTo(di, ra), Set(di, 1)), Zero(di)));
+#endif
   const V s_signed = MaskedXorOr(s_mag, odd, s_mag, SignBit(d));
   const V refl = Div(kPi, Mul(s_signed, gamma_w));
 
