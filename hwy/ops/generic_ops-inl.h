@@ -4419,7 +4419,19 @@ HWY_API V HighestSetBitIndex(V v) {
   const DFromV<decltype(v)> d;
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
-
+#if HWY_TARGET >= HWY_AVX2 && HWY_TARGET <= HWY_SSSE3
+  HWY_IF_CONSTEXPR(sizeof(TU) == 1) {
+    const FixedTag<uint8_t, HWY_MAX(HWY_MAX_LANES_D(decltype(du)), 16)> d_tbl;
+    const auto kHi = Dup128VecFromValues(d_tbl, 0, 5, 6, 6, 7, 7, 7, 7, 8, 8,
+                                         8, 8, 8, 8, 8, 8);
+    const auto kLo = Dup128VecFromValues(d_tbl, 0, 1, 2, 2, 3, 3, 3, 3, 4, 4,
+                                         4, 4, 4, 4, 4, 4);
+    const auto vu = BitCast(du, v);
+    const auto lo = TableLookupBytes(kLo, And(vu, Set(du, TU{0x0F})));
+    const auto hi = TableLookupBytes(kHi, ShiftRight<4>(vu));
+    return BitCast(d, Sub(Max(lo, hi), Set(du, TU{1})));
+  }
+#endif
   const auto f32_biased_exp = detail::UIntToF32BiasedExp(
       detail::NormalizeForUIntTruncConvToF32(BitCast(du, v)));
   return BitCast(d, Sub(f32_biased_exp, Set(du, TU{127})));
@@ -4430,7 +4442,19 @@ HWY_API V LeadingZeroCount(V v) {
   const DFromV<decltype(v)> d;
   const RebindToUnsigned<decltype(d)> du;
   using TU = TFromD<decltype(du)>;
-
+#if HWY_TARGET >= HWY_AVX2 && HWY_TARGET <= HWY_SSSE3
+  HWY_IF_CONSTEXPR(sizeof(TU) == 1) {
+    const FixedTag<uint8_t, HWY_MAX(HWY_MAX_LANES_D(decltype(du)), 16)> d_tbl;
+    const auto kHi = Dup128VecFromValues(d_tbl, 8, 3, 2, 2, 1, 1, 1, 1, 0, 0,
+                                         0, 0, 0, 0, 0, 0);
+    const auto kLo = Dup128VecFromValues(d_tbl, 8, 7, 6, 6, 5, 5, 5, 5, 4, 4,
+                                         4, 4, 4, 4, 4, 4);
+    const auto vu = BitCast(du, v);
+    const auto lo = TableLookupBytes(kLo, And(vu, Set(du, TU{0x0F})));
+    const auto hi = TableLookupBytes(kHi, ShiftRight<4>(vu));
+    return BitCast(d, Min(lo, hi));
+  }
+#endif
   constexpr TU kNumOfBitsInT{sizeof(TU) * 8};
   const auto f32_biased_exp = detail::UIntToF32BiasedExp(
       detail::NormalizeForUIntTruncConvToF32(BitCast(du, v)));
@@ -4447,7 +4471,19 @@ HWY_API V TrailingZeroCount(V v) {
   const RebindToUnsigned<decltype(d)> du;
   const RebindToSigned<decltype(d)> di;
   using TU = TFromD<decltype(du)>;
-
+#if HWY_TARGET >= HWY_AVX2 && HWY_TARGET <= HWY_SSSE3
+  HWY_IF_CONSTEXPR(sizeof(TU) == 1) {
+    const FixedTag<uint8_t, HWY_MAX(HWY_MAX_LANES_D(decltype(du)), 16)> d_tbl;
+    const auto kLo = Dup128VecFromValues(d_tbl, 8, 0, 1, 0, 2, 0, 1, 0, 3, 0,
+                                         1, 0, 2, 0, 1, 0);
+    const auto kHi = Dup128VecFromValues(d_tbl, 8, 4, 5, 4, 6, 4, 5, 4, 7, 4,
+                                         5, 4, 6, 4, 5, 4);
+    const auto vu = BitCast(du, v);
+    const auto lo = TableLookupBytes(kLo, And(vu, Set(du, TU{0x0F})));
+    const auto hi = TableLookupBytes(kHi, ShiftRight<4>(vu));
+    return BitCast(d, Min(lo, hi));
+  }
+#endif
   const auto vi = BitCast(di, v);
   const auto lowest_bit = BitCast(du, And(vi, Neg(vi)));
 
@@ -4890,9 +4926,14 @@ HWY_API V PopulationCount(V v) {
 template <class V, class D = DFromV<V>, HWY_IF_U64_D(D)>
 HWY_API V PopulationCount(V v) {
   const D d;
+#if HWY_TARGET <= HWY_SSE2
+  const Repartition<uint8_t, decltype(d)> d8;
+  return SumsOf8(PopulationCount(BitCast(d8, v)));
+#else
   Repartition<uint32_t, decltype(d)> d32;
   auto vals = BitCast(d, PopulationCount(BitCast(d32, v)));
   return Add(ShiftRight<32>(vals), And(vals, Set(d, 0xFFULL)));
+#endif
 }
 #endif
 
@@ -4928,11 +4969,19 @@ HWY_API V operator*(const V a, const V b) {
   return BitCast(d, TruncateTo(du, BitCast(dwu, mul)));
 }
 
-// 8 bit full reg: promote halves
+// 8 bit full reg: promote halves (or in-lane u16 mul on x86)
 template <class V, HWY_IF_T_SIZE_V(V, 1),
           HWY_IF_V_SIZE_GT_V(V, HWY_MAX_BYTES / 2)>
 HWY_API V operator*(const V a, const V b) {
   const DFromV<decltype(a)> d;
+#if HWY_TARGET <= HWY_SSE2
+  const Repartition<uint16_t, decltype(d)> du16;
+  const auto a16 = BitCast(du16, a);
+  const auto b16 = BitCast(du16, b);
+  const auto lo = a16 * b16;
+  const auto hi = ShiftLeft<8>(ShiftRight<8>(a16) * ShiftRight<8>(b16));
+  return BitCast(d, BitwiseIfThenElse(Set(du16, uint16_t{0x00FF}), lo, hi));
+#else
   const Half<decltype(d)> dh;
   const Twice<RepartitionToWide<decltype(dh)>> dw;
   const VFromD<decltype(dw)> a0 = PromoteTo(dw, LowerHalf(dh, a));
@@ -4942,6 +4991,7 @@ HWY_API V operator*(const V a, const V b) {
   const VFromD<decltype(dw)> m0 = a0 * b0;
   const VFromD<decltype(dw)> m1 = a1 * b1;
   return ConcatEven(d, BitCast(d, m1), BitCast(d, m0));
+#endif
 }
 
 #endif  // HWY_NATIVE_MUL_8
@@ -5033,6 +5083,14 @@ HWY_API V ComplexConj(V a) {
 
 template <class V>
 HWY_API V MulComplex(V a, V b) {
+#if HWY_TARGET <= HWY_SSSE3
+  using T = TFromV<V>;
+  HWY_IF_CONSTEXPR((IsSame<T, float>() || IsSame<T, double>()) &&
+                   HWY_MAX_LANES_D(DFromV<V>) >= 2) {
+    const DFromV<V> d;
+    return MulAddSub(DupEven(a), b, Mul(DupOdd(a), Reverse2(d, b)));
+  }
+#endif
   // a = u + iv, b = x + iy
   const auto u = DupEven(a);
   const auto v = DupOdd(a);
@@ -5044,6 +5102,14 @@ HWY_API V MulComplex(V a, V b) {
 
 template <class V>
 HWY_API V MulComplexConj(V a, V b) {
+#if HWY_TARGET <= HWY_SSSE3
+  using T = TFromV<V>;
+  HWY_IF_CONSTEXPR((IsSame<T, float>() || IsSame<T, double>()) &&
+                   HWY_MAX_LANES_D(DFromV<V>) >= 2) {
+    const DFromV<V> d;
+    return MulAddSub(DupOdd(a), Reverse2(d, b), Neg(Mul(DupEven(a), b)));
+  }
+#endif
   // a = u + iv, b = x + iy
   const auto u = DupEven(a);
   const auto v = DupOdd(a);
@@ -8705,10 +8771,26 @@ HWY_INLINE V UI8ReverseBitsStep(V v) {
 
 template <class V, HWY_IF_T_SIZE_V(V, 1)>
 HWY_API V ReverseBits(V v) {
+#if HWY_TARGET >= HWY_AVX3 && HWY_TARGET <= HWY_SSSE3
+  const DFromV<decltype(v)> d;
+  const RebindToUnsigned<decltype(d)> du;
+  const FixedTag<uint8_t, HWY_MAX(HWY_MAX_LANES_D(decltype(du)), 16)> d_tbl;
+  const auto kLo = Dup128VecFromValues(
+      d_tbl, 0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50,
+      0xD0, 0x30, 0xB0, 0x70, 0xF0);
+  const auto kHi = Dup128VecFromValues(
+      d_tbl, 0x00, 0x08, 0x04, 0x0C, 0x02, 0x0A, 0x06, 0x0E, 0x01, 0x09, 0x05,
+      0x0D, 0x03, 0x0B, 0x07, 0x0F);
+  const auto vu = BitCast(du, v);
+  const auto lo = And(vu, Set(du, uint8_t{0x0F}));
+  const auto hi = ShiftRight<4>(vu);
+  return BitCast(d, Or(TableLookupBytes(kLo, lo), TableLookupBytes(kHi, hi)));
+#else
   auto result = detail::UI8ReverseBitsStep<1, 0x55>(v);
   result = detail::UI8ReverseBitsStep<2, 0x33>(result);
   result = detail::UI8ReverseBitsStep<4, 0x0F>(result);
   return result;
+#endif
 }
 
 #endif  // HWY_NATIVE_REVERSE_BITS_UI8
@@ -9740,6 +9822,15 @@ HWY_API V BitShuffle(V v, VI idx) {
       k7, unmasked_byte_idx,
       BitCast(du8, Dup128VecFromValues(du64, uint64_t{0},
                                        uint64_t{0x0808080808080808u})));
+#if HWY_TARGET != HWY_SSE2 && HWY_TARGET != HWY_EMU128
+  const auto pow2 = Dup128VecFromValues(
+      du8, 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
+  const auto bit_mask = TableLookupBytes(pow2, And(BitCast(du8, idx), k7));
+  const auto selected_bytes = BitCast(du8, TableLookupBytes(v, byte_idx));
+  const auto is_set = Eq(And(selected_bytes, bit_mask), bit_mask);
+  const auto extracted_bits =
+      IfThenElseZero(is_set, BitCast(du8, Set(du64, kExtractedBitsMask)));
+#else
   // We want to shift right by idx & 7 to extract the desired bit in `bytes`,
   // and left by iota & 7 to put it in the correct output bit. To correctly
   // handle shift counts from -7 to 7, we rotate.
@@ -9748,6 +9839,7 @@ HWY_API V BitShuffle(V v, VI idx) {
   const auto extracted_bits =
       And(Rol(TableLookupBytes(v, byte_idx), rotate_left_bits),
           BitCast(du8, Set(du64, kExtractedBitsMask)));
+#endif
   // Combine bit-sliced (one bit per byte) into one 64-bit sum.
   return BitCast(d64, SumsOf8(extracted_bits));
 }
