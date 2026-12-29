@@ -387,6 +387,32 @@ HWY_NOINLINE void TestAllRound() {
   ForFloatTypes(ForPartialVectors<TestRound>());
 }
 
+struct TestRoundToNearestEven {
+  template <typename T, class D>
+  HWY_NOINLINE void operator()(T t, D d) {
+    size_t padded;
+    auto in = RoundTestCases(t, d, padded);
+    auto expected = AllocateAligned<T>(padded);
+    HWY_ASSERT(expected);
+    for (size_t i = 0; i < padded; ++i) {
+#if HWY_HAVE_FLOAT64
+      const double f = ConvertScalarTo<double>(in[i]);
+#else
+      const float f = ConvertScalarTo<float>(in[i]);
+#endif
+      expected[i] = ConvertScalarTo<T>(nearbyint(f));
+    }
+    for (size_t i = 0; i < padded; i += Lanes(d)) {
+      HWY_ASSERT_VEC_EQ(d, &expected[i],
+                        RoundToNearestEven(Load(d, &in[i])));
+    }
+  }
+};
+
+HWY_NOINLINE void TestAllRoundToNearestEven() {
+  ForFloatTypes(ForPartialVectors<TestRoundToNearestEven>());
+}
+
 class TestNearestInt {
  public:
   template <typename TF, class DF>
@@ -720,6 +746,7 @@ HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllReciprocalSquareRoot);
 HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllMaskedReciprocalSquareRoot);
 HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllMaskedApproximateReciprocal);
 HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllRound);
+HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllRoundToNearestEven);
 HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllNearestInt);
 HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllDemoteToNearestInt);
 HWY_EXPORT_AND_TEST_P(HwyFloatTest, TestAllTrunc);

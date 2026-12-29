@@ -1268,7 +1268,7 @@ A compound shift on 64-bit values:
 
 *   `V`: `{f}` \
     <code>V **Round**(V v)</code>: returns `v[i]` rounded towards the nearest
-    integer, with ties to even.
+    integer, with ties to even. `RoundToNearestEven` is an explicit alias.
 
 *   `V`: `{f}` \
     <code>V **Trunc**(V v)</code>: returns `v[i]` rounded towards zero
