@@ -404,7 +404,12 @@ HWY_API Mask<D> ClearFirstTrue(D d, Mask<D> m) {
 #else
   (void)d;
 #endif
+#if HWY_TARGET <= HWY_AVX3
+  // Packed mask: clear the lowest set bit (BLSR).
+  return Mask<D>{static_cast<typename Mask<D>::Raw>(m.raw & (m.raw - 1u))};
+#else
   return AndNot(SetOnlyFirst(m), m);
+#endif
 }
 
 // ------------------------------ IfNegativeThenElseZero
