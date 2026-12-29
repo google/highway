@@ -613,7 +613,7 @@ struct TestArrayOperations {
   }
 };
 
-#if HWY_HAVE_DIV128
+#if HWY_HAVE_DIVHIGH64
 struct TestDiv128HighBy {
   HWY_INLINE void operator()() const {
     using detail::Div128HighBy;
@@ -638,7 +638,7 @@ struct TestDiv128HighBy {
     }
   }
 };
-#endif  // HWY_HAVE_DIV128
+#endif  // HWY_HAVE_DIVHIGH64
 
 template <class Test>
 struct ForeachCountAndMisalign {
@@ -721,9 +721,9 @@ void TestAllArrayOperations() {
 }
 
 void TestAllDiv128HighBy() {
-#if HWY_HAVE_DIV128
+#if HWY_HAVE_DIVHIGH64
   TestDiv128HighBy{}();
-#endif  // HWY_HAVE_DIV128
+#endif  // HWY_HAVE_DIVHIGH64
 }
 
 }  // namespace
