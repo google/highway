@@ -53,10 +53,6 @@ fmod, nexttoward
 *   Use SME once available: DUP predicate, REVD (rotate 128-bit elements by 64),
     SCLAMP/UCLAMP, 128-bit TRN/UZP/ZIP (also in F64MM)
 
-### emu128 codegen
-
-* `#pragma unroll(1)` in all loops to enable autovectorization
-
 ### `Dup128TableLookupBytes`
 Avoids having to add offset on RVV. Table must come from `LoadDup128`.
 
@@ -176,3 +172,4 @@ For SVE (svld1sb_u32)+WASM? Compiler can probably already fuse.
 *   ~~MinMaxValue, IndexOfMinMax~~ (algo)
 *   ~~_mm512_getmant (f32/f64)~~
 *   ~~AfterN~~
+*   ~~`#pragma unroll(1)` in all loops to enable autovectorization~~
