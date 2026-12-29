@@ -1930,7 +1930,8 @@ HWY_INLINE V Acosh(const D d, V x) {
   const VU ai = BitCast(du, arg_log);
 
   const VI e_raw = Sub(BitCast(di, ShiftRight<23>(ai)), Set(di, 127));
-  const VI e_int = Add(e_raw, IfThenElseZero(RebindMask(di, is_large), Set(di, 1)));
+  const VI e_int =
+      Add(e_raw, IfThenElseZero(RebindMask(di, is_large), Set(di, 1)));
   const V ef = ConvertTo(d, e_int);
 
   const VI idx = And(BitCast(di, ShiftRight<20>(ai)), Set(di, 7));
