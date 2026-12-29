@@ -1830,20 +1830,6 @@ HWY_NOINLINE V CallAcos(const D d, VecArg<V> x) {
 
 namespace impl {
 
-// Prevents -ffast-math / -fassociative-math from reassociating compensated
-// additions (hi + (z + lo) and u + corr) that preserve <= 1 ULP accuracy.
-template <class V>
-HWY_INLINE V AcoshStrictAdd(const V a, const V b) {
-#if !HWY_HAVE_SCALABLE && \
-    (defined(__ASSOCIATIVE_MATH__) || defined(__FAST_MATH__) || \
-     defined(_M_FP_FAST))
-  volatile V va = a;
-  return Add(static_cast<V>(va), b);
-#else
-  return Add(a, b);
-#endif
-}
-
 // In-register 8-entry lookup for (1/c_i, log_hi_i, log_lo_i) on m in [1, 2).
 template <class D, class V = VFromD<D>, class VI = VFromD<RebindToSigned<D>>>
 HWY_INLINE void AcoshLookup8Triple(const D d, const VI idx,
@@ -1879,7 +1865,9 @@ HWY_INLINE void AcoshLookup8Triple(const D d, const VI idx,
  * Highway SIMD version of std::acosh(x) for float32.
  *
  * Valid Lane Types: float32
- *        Max Error: 1 ULP (with FMA), 2 ULP (without FMA)
+ *        Max Error: exhaustive x86 tests reported 1 ULP with FMA on AVX2
+ *                   and AVX3_SPR, 2 ULP without FMA on AVX2. Other targets
+ *                   have not been exhaustively validated.
  *      Valid Range: float32[1, +FLT_MAX]
  * @return hyperbolic arc cosine of 'x'
  */
@@ -1915,9 +1903,11 @@ HWY_INLINE V Acosh(const D d, V x) {
   const auto is_near = Lt(x, kTwo);
   const auto is_large = Ge(x, kLargeThresh);
 
-  const V t = Sub(x, kOne);
+  // Large inputs use log(2*x); keep their unused arithmetic finite.
+  const V work_x = IfThenElse(is_large, kTwo, x);
+  const V t = Sub(work_x, kOne);
   const V a = Add(t, t);
-  const V r = MulAdd(x, x, kNegOne);
+  const V r = MulAdd(work_x, work_x, kNegOne);
   const V sqrt_arg = IfThenElse(is_near, a, r);
 
   const V u = Sqrt(sqrt_arg);
@@ -1934,9 +1924,9 @@ HWY_INLINE V Acosh(const D d, V x) {
   const V ru = NegMulAdd(u, u, a);
   const V ut = Mul(u, t);
   const V corr = MulAdd(ut, qn, Mul(h0, ru));
-  const V res_near = impl::AcoshStrictAdd(u, corr);
+  const V res_near = Add(u, corr);
 
-  const V arg_log = IfThenElse(is_large, x, Add(x, u));
+  const V arg_log = IfThenElse(is_large, x, Add(work_x, u));
   const VU ai = BitCast(du, arg_log);
 
   const VI e_raw = Sub(BitCast(di, ShiftRight<23>(ai)), Set(di, 127));
@@ -1958,7 +1948,7 @@ HWY_INLINE V Acosh(const D d, V x) {
 
   const V lo = MulAdd(z2, q, MulAdd(ef, kLn2Lo, l_lo));
   const V hi = MulAdd(ef, kLn2Hi, l_hi);
-  const V res_gen = impl::AcoshStrictAdd(hi, Add(z, lo));
+  const V res_gen = Add(hi, Add(z, lo));
 
   V res = IfThenElse(is_near, res_near, res_gen);
 
