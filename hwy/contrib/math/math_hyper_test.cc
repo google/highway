@@ -51,6 +51,16 @@ constexpr uint64_t ACosh32ULP() {
 #endif
 }
 
+float SinhRefDouble(float x) {
+  return static_cast<float>(std::sinh(static_cast<double>(x)));
+}
+HWY_MAYBE_UNUSED double SinhRefDouble(double x) { return std::sinh(x); }
+
+float CoshRefDouble(float x) {
+  return static_cast<float>(std::cosh(static_cast<double>(x)));
+}
+HWY_MAYBE_UNUSED double CoshRefDouble(double x) { return std::cosh(x); }
+
 // clang-format off
 DEFINE_MATH_TEST(Acosh,
   std::acosh, CallAcosh, +1.0f,      +FLT_MAX,    ACosh32ULP(),
@@ -63,10 +73,10 @@ DEFINE_MATH_TEST(Atanh,
   std::atanh, CallAtanh, -kNearOneF(), +kNearOneF(),  4,
   std::atanh, CallAtanh, -kNearOneD(), +kNearOneD(),  3)
 DEFINE_MATH_TEST(Sinh,
-  std::sinh,  CallSinh,  -80.0f,     +80.0f,      4,
+  SinhRefDouble, CallSinh, -89.415985f, +89.415985f, 4,
   std::sinh,  CallSinh,  -709.0,     +709.0,      4)
 DEFINE_MATH_TEST(Cosh,
-  std::cosh,  CallCosh,  -80.0f,     +80.0f,      4,
+  CoshRefDouble, CallCosh, -89.415985f, +89.415985f, 4,
   std::cosh,  CallCosh,  -709.0,     +709.0,      4)
 template <typename T>
 T TanhRefDouble(T x) {
