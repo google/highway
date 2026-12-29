@@ -5789,24 +5789,28 @@ HWY_API V AverageRound(const V a, const V b) {
 template <class D, HWY_IF_T_SIZE_D(D, 1)>
 HWY_INLINE svbool_t LoadMaskBits(D d, const uint8_t* HWY_RESTRICT bits) {
 #if HWY_COMPILER_CLANG >= 2200 || HWY_COMPILER_GCC_ACTUAL >= 1200
-  typedef svbool_t UnalignedSveMaskT
-      __attribute__((__aligned__(1), __may_alias__));
-  (void)d;
-  return *reinterpret_cast<const UnalignedSveMaskT*>(bits);
-#else
+  // Loads the entire predicate. For partial vectors, this is only safe if that
+  // is known to be at most 8 bytes.
+  constexpr bool kSafe = detail::IsFull(D()) || HWY_TARGET == HWY_SVE2_128 ||
+                         HWY_TARGET == HWY_SVE_256;
+  HWY_IF_CONSTEXPR(kSafe) {
+    typedef svbool_t UnalignedSveMaskT
+        __attribute__((__aligned__(1), __may_alias__));
+    return *reinterpret_cast<const UnalignedSveMaskT*>(bits);
+  }
+#endif
   // TODO(janwas): with SVE2.1, load to vector, then PMOV
   const RebindToUnsigned<D> du;
   const svuint8_t iota = Iota(du, 0);
 
   // Load correct number of bytes (bits/8) with 7 zeros after each.
-  const svuint8_t bytes = BitCast(du, svld1ub_u64(detail::PTrue(d), bits));
+  const svuint8_t bytes = BitCast(du, svld1ub_u64(detail::MakeMask(d), bits));
   // Replicate bytes 8x such that each byte contains the bit that governs it.
   const svuint8_t rep8 = svtbl_u8(bytes, detail::AndNotN(7, iota));
 
   const svuint8_t bit =
       svdupq_n_u8(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
   return TestBit(rep8, bit);
-#endif
 }
 
 template <class D, HWY_IF_T_SIZE_D(D, 2)>
