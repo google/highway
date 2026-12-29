@@ -991,8 +991,102 @@ class TestShiftRightAndDemote2To {
       Verify<static_cast<int>(sizeof(TN) * 8 - 1)>(dn, d, a, b, __FILE__,
                                                    __LINE__);
       Verify<static_cast<int>(sizeof(TN) * 8)>(dn, d, a, b, __FILE__, __LINE__);
+      Verify<static_cast<int>(sizeof(TN) * 8 + 1)>(dn, d, a, b, __FILE__,
+                                                   __LINE__);
       Verify<static_cast<int>(sizeof(T) * 8 - 1)>(dn, d, a, b, __FILE__,
                                                   __LINE__);
+    }
+
+    // Deterministic boundary & lane-order sweeps (critical for k=1, half-width,
+    // half-width+1 saturation/rounding boundaries on u16->u8, i16->i8,
+    // u32->u16, and i32->i16).
+    constexpr int kMaxShift = static_cast<int>(sizeof(T) * 8 - 1);
+    HWY_IF_CONSTEXPR (sizeof(T) == 2 && !IsSigned<T>()) {
+      static constexpr uint16_t kEdges[] = {0,     1,     127,   128,   129,
+                                            255,   256,   32767, 32768, 65151,
+                                            65152, 65407, 65408, 65534, 65535};
+      constexpr size_t kNumEdges = sizeof(kEdges) / sizeof(kEdges[0]);
+      const size_t num_rots = HWY_MAX(twiceN, kNumEdges);
+      for (size_t rot = 0; rot < num_rots; ++rot) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          from[i] = static_cast<T>(kEdges[(i + rot) % kNumEdges]);
+        }
+        const auto a = Load(d, from.get());
+        const auto b = Load(d, from.get() + N);
+        Verify<0>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<1>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<2>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(7, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(8, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(9, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(15, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+      }
+    }
+    HWY_IF_CONSTEXPR (sizeof(T) == 2 && IsSigned<T>()) {
+      static constexpr int16_t kEdges[] = {
+          -32768, -32767, -32641, -32640, -32513, -32512, -256, -129,  -128,
+          -127,   -2,     -1,     0,      1,      2,      127,  128,   255,
+          32511,  32512,  32639,  32640,  32766,  32767};
+      constexpr size_t kNumEdges = sizeof(kEdges) / sizeof(kEdges[0]);
+      const size_t num_rots = HWY_MAX(twiceN, kNumEdges);
+      for (size_t rot = 0; rot < num_rots; ++rot) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          from[i] = static_cast<T>(kEdges[(i + rot) % kNumEdges]);
+        }
+        const auto a = Load(d, from.get());
+        const auto b = Load(d, from.get() + N);
+        Verify<0>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<1>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<2>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(7, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(8, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(9, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(15, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+      }
+    }
+    HWY_IF_CONSTEXPR (sizeof(T) == 4 && !IsSigned<T>()) {
+      static constexpr uint32_t kEdges[] = {
+          0u,          1u,          32767u,      32768u,      65535u,
+          65536u,      0x7FFFFFFFu, 0x80000000u, 0xFFFE7FFFu, 0xFFFE8000u,
+          0xFFFF7FFFu, 0xFFFF8000u, 0xFFFFFFFEu, 0xFFFFFFFFu};
+      constexpr size_t kNumEdges = sizeof(kEdges) / sizeof(kEdges[0]);
+      const size_t num_rots = HWY_MAX(twiceN, kNumEdges);
+      for (size_t rot = 0; rot < num_rots; ++rot) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          from[i] = static_cast<T>(kEdges[(i + rot) % kNumEdges]);
+        }
+        const auto a = Load(d, from.get());
+        const auto b = Load(d, from.get() + N);
+        Verify<0>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<1>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<2>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(15, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(16, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(17, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(31, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+      }
+    }
+    HWY_IF_CONSTEXPR (sizeof(T) == 4 && IsSigned<T>()) {
+      static constexpr int32_t kEdges[] = {
+          LimitsMin<int32_t>(), -0x7FFF8000, -65536,     -32769,
+          -32768,               -1,          0,          1,
+          32767,                32768,       0x7FFF7FFF, 0x7FFF8000,
+          LimitsMax<int32_t>()};
+      constexpr size_t kNumEdges = sizeof(kEdges) / sizeof(kEdges[0]);
+      const size_t num_rots = HWY_MAX(twiceN, kNumEdges);
+      for (size_t rot = 0; rot < num_rots; ++rot) {
+        for (size_t i = 0; i < twiceN; ++i) {
+          from[i] = static_cast<T>(kEdges[(i + rot) % kNumEdges]);
+        }
+        const auto a = Load(d, from.get());
+        const auto b = Load(d, from.get() + N);
+        Verify<0>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<1>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(15, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(16, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(17, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+        Verify<HWY_MIN(31, kMaxShift)>(dn, d, a, b, __FILE__, __LINE__);
+      }
     }
   }
 #endif
