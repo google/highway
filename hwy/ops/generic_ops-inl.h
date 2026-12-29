@@ -394,6 +394,24 @@ HWY_API Mask<D> AfterN(D d, size_t n) {
 #endif
 }
 
+// ------------------------------ ClearFirstTrue
+
+template <class D>
+HWY_API Mask<D> ClearFirstTrue(D d, Mask<D> m) {
+#if HWY_TARGET_IS_SVE
+  // Ignore predicate bits between lanes before finding the first true lane.
+  m = And(m, detail::MakeMask(d));
+#else
+  (void)d;
+#endif
+#if HWY_TARGET <= HWY_AVX3
+  // Packed mask: clear the lowest set bit (BLSR).
+  return Mask<D>{static_cast<typename Mask<D>::Raw>(m.raw & (m.raw - 1u))};
+#else
+  return AndNot(SetOnlyFirst(m), m);
+#endif
+}
+
 // ------------------------------ IfNegativeThenElseZero
 #if (defined(HWY_NATIVE_IF_NEG_THEN_ELSE_ZERO) == defined(HWY_TARGET_TOGGLE))
 #ifdef HWY_NATIVE_IF_NEG_THEN_ELSE_ZERO
