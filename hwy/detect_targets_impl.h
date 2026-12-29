@@ -196,6 +196,7 @@ enum class FeatureIndex : uint32_t {
 
   kSSE41,
   kSSE42,
+  kPOPCNT,
   kCLMUL,
   kAES,
 
@@ -257,6 +258,7 @@ static uint64_t HWY_MAYBE_UNUSED FlagsFromCPUID() {
   flags |= IsBitSet(abcd[2], 12) ? Bit(FeatureIndex::kFMA) : 0;
   flags |= IsBitSet(abcd[2], 19) ? Bit(FeatureIndex::kSSE41) : 0;
   flags |= IsBitSet(abcd[2], 20) ? Bit(FeatureIndex::kSSE42) : 0;
+  flags |= IsBitSet(abcd[2], 23) ? Bit(FeatureIndex::kPOPCNT) : 0;
   flags |= IsBitSet(abcd[2], 25) ? Bit(FeatureIndex::kAES) : 0;
   flags |= IsBitSet(abcd[2], 28) ? Bit(FeatureIndex::kAVX) : 0;
   flags |= IsBitSet(abcd[2], 29) ? Bit(FeatureIndex::kF16C) : 0;
@@ -309,12 +311,22 @@ static constexpr uint64_t kGroupSSE2 =
 static constexpr uint64_t kGroupSSSE3 =
     Bit(FeatureIndex::kSSE3) | Bit(FeatureIndex::kSSSE3) | kGroupSSE2;
 
+// Compilers may emit POPCNT when targeting SSE4.2. VMs may support but not
+// report it [https://www.virtualbox.org/ticket/13442]. Thus we provide the
+// option of not requiring it so SSE4 and above can still be used.
+#ifdef HWY_DISABLE_POPCNT_CHECK
+static constexpr uint64_t kGroupPOPCNT = 0;
+#else
+static constexpr uint64_t kGroupPOPCNT = Bit(FeatureIndex::kPOPCNT);
+#endif
+
 #ifdef HWY_DISABLE_PCLMUL_AES
-static constexpr uint64_t kGroupSSE4 =
-    Bit(FeatureIndex::kSSE41) | Bit(FeatureIndex::kSSE42) | kGroupSSSE3;
+static constexpr uint64_t kGroupSSE4 = Bit(FeatureIndex::kSSE41) |
+                                       Bit(FeatureIndex::kSSE42) |
+                                       kGroupPOPCNT | kGroupSSSE3;
 #else
 static constexpr uint64_t kGroupSSE4 =
-    Bit(FeatureIndex::kSSE41) | Bit(FeatureIndex::kSSE42) |
+    Bit(FeatureIndex::kSSE41) | Bit(FeatureIndex::kSSE42) | kGroupPOPCNT |
     Bit(FeatureIndex::kCLMUL) | Bit(FeatureIndex::kAES) | kGroupSSSE3;
 #endif  // HWY_DISABLE_PCLMUL_AES
 

@@ -40,6 +40,10 @@
 // AVX2 target for VMs which support AVX2 but not the other instruction sets)
 // #define HWY_DISABLE_BMI2_FMA
 
+// Uncomment to not require POPCNT for SSE4 and above (for VMs which support but
+// do not report it). This does not avoid emitting POPCNT instructions.
+// #define HWY_DISABLE_POPCNT_CHECK
+
 // Uncomment to avoid emitting gather instructions on AVX2/AVX3/AVX3_DL
 // targets, instead using scalar loads (can be faster when gather is
 // microcode-mitigated, e.g. for GDS/Downfall).
