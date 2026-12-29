@@ -43,9 +43,19 @@ namespace {
 float kNearOneF() { return BitCastScalar<float>(0x3F7FFFFF); }
 double kNearOneD() { return BitCastScalar<double>(0x3FEFFFFFFFFFFFFFULL); }
 
+// Use a double-precision reference to avoid inheriting acoshf rounding error.
+template <typename T>
+T AcoshRefDouble(T x) {
+  return static_cast<T>(std::acosh(static_cast<double>(x)));
+}
+
 constexpr uint64_t ACosh32ULP() {
 #if defined(__MINGW32__)
   return 8;
+#elif HWY_TARGET == HWY_AVX2 || HWY_TARGET == HWY_AVX3_SPR
+  return HWY_NATIVE_FMA ? 1 : 2;
+#elif HWY_ARCH_X86 || HWY_TARGET == HWY_SCALAR
+  return 2;
 #else
   return 3;
 #endif
@@ -53,7 +63,7 @@ constexpr uint64_t ACosh32ULP() {
 
 // clang-format off
 DEFINE_MATH_TEST(Acosh,
-  std::acosh, CallAcosh, +1.0f,      +FLT_MAX,    ACosh32ULP(),
+  AcoshRefDouble, CallAcosh, +1.0f,    +FLT_MAX,    ACosh32ULP(),
   std::acosh, CallAcosh, +1.0,       +DBL_MAX,    3)
 DEFINE_MATH_TEST(Asinh,
   std::asinh, CallAsinh, -FLT_MAX,   +FLT_MAX,    3,
