@@ -168,6 +168,27 @@ HWY_NOINLINE void TestBase64Invalid() {
     HWY_ASSERT_EQ(0, decoded_size);
     invalid_batch[block * 64 + 37] = 'A';
   }
+
+  // Exhaustively verify all 256 byte values across SIMD block, lane, and tail
+  // boundaries so lookup-based validators cannot miss any character class.
+  std::string sweep(160, 'A');
+  std::vector<uint8_t> sweep_decoded(120);
+  static const size_t kPositions[] = {0,  1,  15,  16,  31,  32,
+                                      63, 64, 127, 128, 151, 152, 159};
+  for (int c = 0; c < 256; ++c) {
+    const bool is_valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '+' || c == '/';
+    for (size_t pos : kPositions) {
+      if (pos >= 158 && c == '=') continue;
+      sweep[pos] = static_cast<char>(c);
+      decoded_size = 999;
+      const bool ok = Base64DecodeNoInline(sweep.data(), sweep.size(),
+                                           sweep_decoded.data(), &decoded_size);
+      HWY_ASSERT_EQ(is_valid, ok);
+      if (!is_valid) HWY_ASSERT_EQ(0, decoded_size);
+      sweep[pos] = 'A';
+    }
+  }
 }
 
 HWY_NOINLINE void TestBase64OverflowBounds() {
