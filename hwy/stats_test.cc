@@ -19,6 +19,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <cmath>
+
 #include "hwy/base.h"
 #include "hwy/tests/hwy_gtest.h"
 #include "hwy/tests/test_util-inl.h"
@@ -56,6 +58,28 @@ TEST(StatsTest, TestBinsIncrementByU64) {
 
 void AssertClose(double expected, double actual) {
   HWY_ASSERT(ScalarAbs(expected - actual) <= 1E-6 * ScalarAbs(expected));
+}
+
+TEST(StatsTest, TestStatsScaleInvariance) {
+  // Express the same durations in microseconds and seconds.
+  for (float scale : {1.0f, 1E-6f}) {
+    Stats stats;
+    for (float x : {1.0f, 1.0f, 1.0f, 5.0f}) stats.Notify(scale * x);
+    AssertClose(2.0 / std::sqrt(3.0), stats.SampleSkewness());
+    AssertClose(7.0 / 3.0, stats.SampleKurtosis());
+  }
+}
+
+TEST(StatsTest, TestStatsConstantAfterAssimilate) {
+  Stats stats;
+  for (int i = 0; i < 48; ++i) stats.Notify(1.0f);
+  Stats one;
+  one.Notify(1.0f);
+  // Rounding 49 * (1 / 49) can perturb the mean before the next sample.
+  stats.Assimilate(one);
+  stats.Notify(1.0f);
+  AssertClose(0.0, stats.SampleSkewness());
+  AssertClose(0.0, stats.SampleKurtosis());
 }
 
 TEST(StatsTest, TestStatsLargeCount) {
