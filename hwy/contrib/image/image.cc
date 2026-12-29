@@ -72,7 +72,8 @@ size_t ImageBase::BytesPerRow(const size_t xsize, const size_t sizeof_t) {
   // only the lower 11 bits. We avoid a false dependency between writes to
   // consecutive rows by ensuring their sizes are not multiples of 2 KiB.
   // Avoid2K prevents the same problem for the planes of an Image3.
-  if (bytes_per_row % HWY_ALIGNMENT == 0) {
+  constexpr size_t kAlias = 2048;
+  if (bytes_per_row % kAlias == 0) {
     bytes_per_row += align;
   }
 

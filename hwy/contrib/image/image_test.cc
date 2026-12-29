@@ -135,6 +135,35 @@ struct TestUnalignedT {
 
 void TestUnaligned() { ForUnsignedTypes(TestUnalignedT()); }
 
+// Ensure rows are large enough, but consecutive rows are not a multiple of
+// 2 KiB apart, which would cause false dependencies between them.
+struct TestBytesPerRowT {
+  template <typename T>
+  void operator()(T /*unused*/) const {
+    constexpr size_t kAlias = 2048;
+    const size_t vec_size = ImageBase::VectorSize();
+    const size_t align = HWY_MAX(vec_size, HWY_ALIGNMENT);
+    // Allows an unaligned vector starting at the last valid value.
+    const size_t pad = vec_size == 1 ? 0 : vec_size - sizeof(T);
+
+    for (size_t xsize = 1; xsize <= 2 * kAlias; ++xsize) {
+      const size_t bytes_per_row = ImageBase::BytesPerRow(xsize, sizeof(T));
+      HWY_ASSERT_EQ(size_t{0}, bytes_per_row % align);
+
+      const size_t min_bytes = RoundUpTo(xsize * sizeof(T) + pad, align);
+      if (min_bytes % kAlias != 0) {
+        HWY_ASSERT_EQ(min_bytes, bytes_per_row);
+      } else {
+        HWY_ASSERT(bytes_per_row > min_bytes);
+        // Unavoidable if vectors are at least this large.
+        HWY_ASSERT(bytes_per_row % kAlias != 0 || align >= kAlias);
+      }
+    }
+  }
+};
+
+void TestBytesPerRow() { ForUnsignedTypes(TestBytesPerRowT()); }
+
 }  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
@@ -147,6 +176,7 @@ namespace {
 HWY_BEFORE_TEST(ImageTest);
 HWY_EXPORT_AND_TEST_P(ImageTest, TestAligned);
 HWY_EXPORT_AND_TEST_P(ImageTest, TestUnaligned);
+HWY_EXPORT_AND_TEST_P(ImageTest, TestBytesPerRow);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy
