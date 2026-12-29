@@ -1694,6 +1694,9 @@ false is zero, true has all bits set:
     `FindKnownFirstTrue(m)`. In other words, sets to false any lanes with index
     greater than the first true lane, if it exists.
 
+*   <code>M **ClearFirstTrue**(D d, M m)</code>: returns `m` with the
+    lowest-index true lane set to false. An all-false mask is unchanged.
+
 *   <code>M **SetBeforeFirst**(M m)</code>: If none of `m[i]` are true, returns
     all-true. Otherwise, returns mask with the first `k` lanes true and all
     remaining lanes false, where `k` is equal to `FindKnownFirstTrue(m)`. In

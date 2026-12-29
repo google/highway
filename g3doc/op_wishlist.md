@@ -21,8 +21,6 @@ LoadnPair: Gather with optimizations in particular for 2x64-bit, which use
 128-bit loads plus Combine.
 Also StorePair
 
-### Clear lowest mask bit
-
 ### Remaining math functions for hwy/contrib/math
 
 High-precision! Consider copying from SLEEF. See #1650.

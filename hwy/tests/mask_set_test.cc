@@ -241,7 +241,17 @@ struct TestSetOnlyFirst {
           RebindMask(d, Gt(Load(di, expected_lanes.get()), Zero(di)));
 
       HWY_ASSERT_MASK_EQ(d, expected_mask, SetOnlyFirst(m));
+      HWY_ASSERT_MASK_EQ(d, AndNot(expected_mask, m), ClearFirstTrue(d, m));
     }
+
+    const auto last = AfterN(d, N - 1);
+    HWY_ASSERT_MASK_EQ(d, MaskFalse(d), ClearFirstTrue(d, last));
+    if (N > 1) {
+      const auto ends = Or(FirstN(d, 1), last);
+      HWY_ASSERT_MASK_EQ(d, last, ClearFirstTrue(d, ends));
+    }
+    // On SVE, Not can set predicate bits between lanes.
+    HWY_ASSERT_MASK_EQ(d, AfterN(d, 2), ClearFirstTrue(d, Not(FirstN(d, 1))));
   }
 };
 
