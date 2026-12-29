@@ -261,15 +261,15 @@ struct TestReverseBlocks {
   template <class T, class D>
   HWY_NOINLINE void operator()(T /*unused*/, D d) {
     const size_t N = Lanes(d);
+    constexpr size_t kLanesPerBlock = 16 / sizeof(T);
+    const size_t num_blocks = N / kLanesPerBlock;
+    if (num_blocks == 0) return;
+
     const RebindToUnsigned<D> du;  // Iota does not support float16_t.
     const auto v = BitCast(d, Iota(du, 1));
     auto expected = AllocateAligned<T>(N);
     auto copy = AllocateAligned<T>(N);
     HWY_ASSERT(expected && copy);
-
-    constexpr size_t kLanesPerBlock = 16 / sizeof(T);
-    const size_t num_blocks = N / kLanesPerBlock;
-    HWY_ASSERT(num_blocks != 0);
 
     // Can't set float16_t value directly, need to permute in memory.
     Store(v, d, copy.get());
@@ -283,7 +283,8 @@ struct TestReverseBlocks {
 };
 
 HWY_NOINLINE void TestAllReverseBlocks() {
-  ForAllTypes(ForGEVectors<128, TestReverseBlocks>());
+  // Not ForGEVectors<128>, which skips fractional LMUL.
+  ForAllTypes(ForPartialVectors<TestReverseBlocks>());
 }
 
 }  // namespace

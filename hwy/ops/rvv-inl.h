@@ -4588,11 +4588,14 @@ HWY_API VFromD<D> Reverse8(D d, const VFromD<D> v) {
 template <class D, class V = VFromD<D>>
 HWY_API V ReverseBlocks(D d, V v) {
   const detail::AdjustSimdTagToMinVecPow2<Repartition<uint64_t, D>> du64;
-  const size_t N = Lanes(du64);
-  const auto rev =
-      detail::ReverseSubS(detail::Iota0(du64), static_cast<uint64_t>(N - 1));
-  // Swap lo/hi u64 within each block
-  const auto idx = detail::XorS(rev, 1);
+  // Not Lanes(du64), which is more than the size of `v` for fractional LMUL.
+  const size_t bytes = Lanes(d) * sizeof(TFromD<D>);
+  // The number of blocks is a power of two, so flipping all bits of the block
+  // index reverses them. This is a no-op for vectors smaller than two blocks.
+  // Each block is two u64, whose order is unchanged.
+  const size_t last_block = (bytes - 1) / 16;
+  const auto idx =
+      detail::XorS(detail::Iota0(du64), static_cast<uint64_t>(last_block * 2));
   return ResizeBitCast(d, TableLookupLanes(ResizeBitCast(du64, v), idx));
 }
 
