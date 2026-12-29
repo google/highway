@@ -17,10 +17,6 @@ freshness: { owner: 'janwas' reviewed: '2026-09-30' }
 
 Loadn: Gather*, but for stride 2..4 use ld2..4.
 
-LoadnPair: Gather with optimizations in particular for 2x64-bit, which use
-128-bit loads plus Combine.
-Also StorePair
-
 ### Clear lowest mask bit
 
 ### Remaining math functions for hwy/contrib/math
@@ -64,6 +60,8 @@ Avoids having to add offset on RVV. Table must come from `LoadDup128`.
 For SVE (svld1sb_u32)+WASM? Compiler can probably already fuse.
 
 ## Done
+
+*   ~~LoadnPair, StorePair~~ (NumPy strided pairs)
 
 *   ~~IsSorted~~ (algo)
 *   ~~Signbit~~
