@@ -380,7 +380,10 @@ HWY_TESTS = HWY_CONTRIB_TESTS + (
     (
         "hwy/",
         "stats_test",
-        [":stats"],
+        [
+            ":robust_statistics",
+            ":stats",
+        ],
     ),
     ("hwy/", "targets_test", []),
     ("hwy/tests/", "arithmetic_test", []),

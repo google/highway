@@ -114,6 +114,24 @@ T Mode(T (&values)[N]) {
   return Mode(&values[0], N);
 }
 
+namespace detail {
+
+// Returns the average, rounded up for integers, including negative ones. Unlike
+// (lower + upper + 1) / 2, this cannot overflow. Requires lower <= upper.
+template <typename T, HWY_IF_INTEGER(T)>
+T AverageOfSorted(T lower, T upper) {
+  using TU = MakeUnsigned<T>;
+  const TU diff =
+      static_cast<TU>(static_cast<TU>(upper) - static_cast<TU>(lower));
+  return static_cast<T>(static_cast<TU>(upper) - static_cast<TU>(diff / 2));
+}
+template <typename T, HWY_IF_FLOAT(T)>
+T AverageOfSorted(T lower, T upper) {
+  return (lower + upper) / 2;
+}
+
+}  // namespace detail
+
 // Returns the median value. Side effect: sorts "values".
 template <typename T>
 T Median(T* values, const size_t num_values) {
@@ -124,10 +142,8 @@ T Median(T* values, const size_t num_values) {
   if (num_values % 2) {
     return values[half];
   }
-  // For integers, round rather than truncate.
-  const T bias = hwy::IsInteger<T>() ? T{1} : T{0};
   // Even count: return average of middle two.
-  return (values[half] + values[half - 1] + bias) / 2;
+  return detail::AverageOfSorted(values[half - 1], values[half]);
 }
 
 // Returns a robust measure of variability.
@@ -138,9 +154,9 @@ T MedianAbsoluteDeviation(const T* values, const size_t num_values,
   std::vector<T> abs_deviations;
   abs_deviations.reserve(num_values);
   for (size_t i = 0; i < num_values; ++i) {
-    const int64_t abs = ScalarAbs(static_cast<int64_t>(values[i]) -
-                                  static_cast<int64_t>(median));
-    abs_deviations.push_back(static_cast<T>(abs));
+    // Not ScalarAbs because T may be unsigned.
+    abs_deviations.push_back(static_cast<T>(
+        values[i] > median ? values[i] - median : median - values[i]));
   }
   return Median(abs_deviations.data(), num_values);
 }

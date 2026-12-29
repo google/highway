@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "hwy/base.h"
+#include "hwy/robust_statistics.h"
 #include "hwy/tests/hwy_gtest.h"
 #include "hwy/tests/test_util-inl.h"
 
@@ -84,6 +85,50 @@ TEST(StatsTest, TestStatsLargeCount) {
   merged.Assimilate(outlier);
   large.Notify(1E4f);
   AssertClose(merged.SampleKurtosis(), large.SampleKurtosis());
+}
+
+template <typename T>
+void TestMedianOfTwo(T a, T b, T expected) {
+  T values[2] = {a, b};
+  HWY_ASSERT_EQ(expected, robust_statistics::Median(values, 2));
+}
+
+TEST(StatsTest, TestMedianEvenCount) {
+  TestMedianOfTwo<int32_t>(4, 1, 3);  // rounds up
+  TestMedianOfTwo<int32_t>(-3, -5, -4);
+  TestMedianOfTwo<int32_t>(-4, -5, -4);  // rounds up
+  TestMedianOfTwo<int32_t>(-5, 5, 0);
+  TestMedianOfTwo<double>(-3.0, -4.0, -3.5);
+
+  // The sum of both values does not fit in T.
+  TestMedianOfTwo<int8_t>(127, 125, 126);
+  TestMedianOfTwo<int32_t>(2000000002, 2000000000, 2000000001);
+  TestMedianOfTwo<uint32_t>(3000000002u, 3000000000u, 3000000001u);
+  TestMedianOfTwo<uint64_t>(~uint64_t{0}, ~uint64_t{0} - 2, ~uint64_t{0} - 1);
+  TestMedianOfTwo<int64_t>(LimitsMin<int64_t>(), LimitsMax<int64_t>(), 0);
+}
+
+template <typename T>
+void TestMedianAbsoluteDeviation() {
+  // Deviations from the median 8 are 8, 4, 0, 1, 24, multiplied by `scale`.
+  const T scale = IsFloat<T>() ? static_cast<T>(0.125) : T{1};
+  T values[5];
+  const int unscaled[5] = {0, 4, 8, 9, 32};
+  for (size_t i = 0; i < 5; ++i) {
+    values[i] = static_cast<T>(static_cast<T>(unscaled[i]) * scale);
+  }
+  const T median = robust_statistics::Median(values, 5);
+  HWY_ASSERT_EQ(static_cast<T>(T{8} * scale), median);
+  HWY_ASSERT_EQ(static_cast<T>(T{4} * scale),
+                robust_statistics::MedianAbsoluteDeviation(values, 5, median));
+}
+
+TEST(StatsTest, TestMedianAbsoluteDeviation) {
+  TestMedianAbsoluteDeviation<uint8_t>();
+  TestMedianAbsoluteDeviation<int32_t>();
+  TestMedianAbsoluteDeviation<uint64_t>();
+  TestMedianAbsoluteDeviation<float>();
+  TestMedianAbsoluteDeviation<double>();
 }
 
 }  // namespace
