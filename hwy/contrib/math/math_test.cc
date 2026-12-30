@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <cfenv>   // std::fetestexcept
 #include <cfloat>  // FLT_MAX
 #include <cmath>   // std::abs
 
@@ -264,6 +265,62 @@ HWY_NOINLINE void TestAllSignedZero() {
   ForFloat3264Types(ForPartialVectors<TestSignedZero>());
 }
 
+// Lanes whose intermediate results are discarded must not raise FP exceptions.
+struct TestNoSpuriousExceptions {
+  template <class T, class D>
+  HWY_NOINLINE void operator()(T, D d) {
+#if defined(FE_INVALID) && defined(FE_OVERFLOW) && defined(FE_DIVBYZERO)
+    constexpr int kFlags = FE_INVALID | FE_OVERFLOW | FE_DIVBYZERO;
+    const size_t N = Lanes(d);
+    // Passing data via memory prevents moving the math across the fenv calls.
+    auto in = AllocateAligned<T>(N);
+    auto out = AllocateAligned<T>(N);
+    HWY_ASSERT(in && out);
+
+#define HWY_ASSERT_NO_EXCEPTIONS(fn, value)                                \
+  do {                                                                     \
+    Store(Set(d, value), d, in.get());                                     \
+    std::feclearexcept(FE_ALL_EXCEPT);                                     \
+    Store(fn(d, Load(d, in.get())), d, out.get());                         \
+    const int flags = std::fetestexcept(kFlags);                           \
+    if (flags != 0) {                                                      \
+      HWY_ABORT("%s: %s(%E) raised FP exceptions 0x%x\n",                  \
+                TypeName(T(), N).c_str(), #fn, static_cast<double>(value), \
+                static_cast<unsigned>(flags));                             \
+    }                                                                      \
+  } while (0)
+
+    constexpr bool kIsF32 = sizeof(T) == 4;
+    // Exceed the lower bounds of Exp*, by a little and by a lot.
+    const T negative[] = {ConvertScalarTo<T>(kIsF32 ? -176.5 : -1419.0),
+                          ConvertScalarTo<T>(kIsF32 ? -178.5 : -2000.0),
+                          ConvertScalarTo<T>(kIsF32 ? -1E30 : -1E300),
+                          LowestValue<T>()};
+    for (const T value : negative) {
+      HWY_ASSERT_NO_EXCEPTIONS(CallExp, value);
+      HWY_ASSERT_NO_EXCEPTIONS(CallExp2, value);
+      HWY_ASSERT_NO_EXCEPTIONS(CallExpm1, value);
+    }
+
+    // Would overflow if scaled like subnormals.
+    const T large[] = {ConvertScalarTo<T>(kIsF32 ? 1E38 : 1E300),
+                       HighestValue<T>()};
+    for (const T value : large) {
+      HWY_ASSERT_NO_EXCEPTIONS(CallLog, value);
+      HWY_ASSERT_NO_EXCEPTIONS(CallLog2, value);
+      HWY_ASSERT_NO_EXCEPTIONS(CallLog10, value);
+    }
+#undef HWY_ASSERT_NO_EXCEPTIONS
+#else
+    (void)d;
+#endif  // FE_*
+  }
+};
+
+HWY_NOINLINE void TestAllNoSpuriousExceptions() {
+  ForFloat3264Types(ForPartialVectors<TestNoSpuriousExceptions>());
+}
+
 }  // namespace
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace HWY_NAMESPACE
@@ -289,6 +346,7 @@ HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllLogGammaOverflow);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllPow);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllExpm1SignedZero);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllSignedZero);
+HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllNoSpuriousExceptions);
 HWY_AFTER_TEST();
 }  // namespace
 }  // namespace hwy
