@@ -27,7 +27,7 @@ Also StorePair
 
 High-precision! Consider copying from SLEEF. See #1650.
 
-fmod, nexttoward
+nexttoward
 
 ### Remaining STL functions for hwy/contrib/algo
 
