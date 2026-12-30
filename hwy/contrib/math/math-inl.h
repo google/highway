@@ -2121,7 +2121,8 @@ HWY_INLINE V Cbrt(const D d, V x) {
 
   if constexpr (kIsF32) {
     // Undo constant shift to ensure non negative
-    const VI neg_exp_div_3 = Sub(Set(di, static_cast<TI>(128)), exp_shifted_div_3);
+    const VI neg_exp_div_3 =
+        Sub(Set(di, static_cast<TI>(128)), exp_shifted_div_3);
     const VI top_mant = And(ShiftRight<22>(x_int), Set(di, static_cast<TI>(1)));
     const VI idx = Add(ShiftLeft<1>(exp_mod_3), top_mant);
 
@@ -2155,20 +2156,21 @@ HWY_INLINE V Cbrt(const D d, V x) {
     // Gather-free FP64 path: reduce to m_oct = m * 2^(exp mod 3) in [1, 8),
     // approximate m^(-1/3) on [1, 2) with a degree-2 minimax polynomial,
     // scale by 2^(-(exp mod 3)/3), and refine with 2 Newton iterations.
-    const VI mant =
-        And(x_int, Set(di, static_cast<TI>(0x000FFFFFFFFFFFFFLL)));
-    const V m = BitCast(
-        d, Or(mant, Set(di, static_cast<TI>(0x3FF0000000000000LL))));
+    const VI mant = And(x_int, Set(di, static_cast<TI>(0x000FFFFFFFFFFFFFLL)));
+    const V m =
+        BitCast(d, Or(mant, Set(di, static_cast<TI>(0x3FF0000000000000LL))));
     const V m_oct = BitCast(
-        d, Or(mant, ShiftLeft<52>(
-                        Add(exp_mod_3, Set(di, static_cast<TI>(1023))))));
+        d, Or(mant,
+              ShiftLeft<52>(Add(exp_mod_3, Set(di, static_cast<TI>(1023))))));
 
     V p = MulAdd(Set(d, static_cast<T>(0.0897049266)), m,
                  Set(d, static_cast<T>(-0.4748681492)));
     p = MulAdd(p, m, Set(d, static_cast<T>(1.3836108587)));
 
-    const auto is_r1 = RebindMask(d, Eq(exp_mod_3, Set(di, static_cast<TI>(1))));
-    const auto is_r2 = RebindMask(d, Eq(exp_mod_3, Set(di, static_cast<TI>(2))));
+    const auto is_r1 =
+        RebindMask(d, Eq(exp_mod_3, Set(di, static_cast<TI>(1))));
+    const auto is_r2 =
+        RebindMask(d, Eq(exp_mod_3, Set(di, static_cast<TI>(2))));
     V sc = IfThenElse(is_r1, Set(d, static_cast<T>(0.79370052598409973738)),
                       Set(d, static_cast<T>(1.0)));
     sc = IfThenElse(is_r2, Set(d, static_cast<T>(0.62996052494743658238)), sc);
