@@ -16,6 +16,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>  // strtod
 
 #include <string>
 
@@ -25,6 +26,7 @@
 #define HWY_TARGET_INCLUDE "tests/test_util_test.cc"
 #include "hwy/foreach_target.h"  // IWYU pragma: keep
 #include "hwy/highway.h"
+#include "hwy/print.h"
 #include "hwy/tests/test_util-inl.h"
 
 HWY_BEFORE_NAMESPACE();
@@ -55,6 +57,22 @@ struct TestName {
 };
 
 HWY_NOINLINE void TestAllName() { ForAllTypes(ForPartialVectors<TestName>()); }
+
+// Parsing the printed string must return the original value.
+HWY_NOINLINE void TestAllToString() {
+  const double values[] = {0.0,   1.0,    -1.5,
+                           1E-10, 1E60,   1E99,
+                           1E150, -1E300, HighestValue<double>(),
+                           LowestValue<double>()};
+  for (double value : values) {
+    char str[100];
+    hwy::detail::ToString(hwy::detail::MakeTypeInfo<double>(), &value, str);
+    if (strtod(str, nullptr) != value) {
+      HWY_ABORT("%s mismatch: expected %.17g, got '%s'.\n",
+                hwy::TargetName(HWY_TARGET), value, str);
+    }
+  }
+}
 
 struct TestEqualInteger {
   template <class T>
@@ -109,6 +127,7 @@ namespace hwy {
 namespace {
 HWY_BEFORE_TEST(TestUtilTest);
 HWY_EXPORT_AND_TEST_P(TestUtilTest, TestAllName);
+HWY_EXPORT_AND_TEST_P(TestUtilTest, TestAllToString);
 HWY_EXPORT_AND_TEST_P(TestUtilTest, TestAllEqual);
 HWY_AFTER_TEST();
 }  // namespace
