@@ -1301,7 +1301,8 @@ HWY_INLINE V Log(const D d, V x) {
   V exp;
   if (kAllowSubnormals == true) {
     const auto is_denormal = Lt(x, kMinNormal);
-    x = IfThenElse(is_denormal, Mul(x, kScale), x);
+    // Multiply other lanes by one because scaling large x would overflow.
+    x = Mul(x, IfThenElse(is_denormal, kScale, kOne));
 
     // Compute the new exponent.
     exp_bits = Add(BitCast(di, x), kExpMagicDiff);
@@ -2243,10 +2244,13 @@ HWY_INLINE V Exp(const D d, V x) {
   const V kOne = Set(d, static_cast<T>(+1.0));
   const V kOneOverLog2 = Set(d, static_cast<T>(+1.442695040888963407359924681));
 
+  // Zero lanes whose result is replaced below, to avoid FP exceptions.
+  const V x_safe = IfThenZeroElse(Lt(x, kLowerBound), x);
+
   impl::ExpImpl<T> impl;
 
 #if defined(__ASSOCIATIVE_MATH__)
-  const V q = Round(Mul(x, kOneOverLog2));
+  const V q = Round(Mul(x_safe, kOneOverLog2));
 #else
   const V kMagic =
       Set(d, static_cast<T>(sizeof(T) == 4 ? 12582912.0 : 6755399441055744.0));
@@ -2254,12 +2258,12 @@ HWY_INLINE V Exp(const D d, V x) {
   // q = round(x / log(2)), by adding a large value such that x + kMagic has no
   // fractional bits in the mantissa. This works here because x is small, or if
   // it isn't, the result will be inf or 0 anyways.
-  const V q = Sub(MulAdd(x, kOneOverLog2, kMagic), kMagic);
+  const V q = Sub(MulAdd(x_safe, kOneOverLog2, kMagic), kMagic);
 #endif
 
   // Reduce, approximate, and then reconstruct.
   const V y = impl.LoadExpShortRange(
-      d, Add(impl.ExpPoly(d, impl.ExpReduce(d, x, q)), kOne), q);
+      d, Add(impl.ExpPoly(d, impl.ExpReduce(d, x_safe, q)), kOne), q);
   return IfThenElseZero(Ge(x, kLowerBound), y);
 }
 
@@ -2326,14 +2330,17 @@ HWY_INLINE V Exp2(const D d, V x) {
       Set(d, static_cast<T>((sizeof(T) == 4 ? -150.0 : -1075.0)));
   const V kOne = Set(d, static_cast<T>(+1.0));
 
+  // Zero lanes whose result is replaced below, to avoid FP exceptions.
+  const V x_safe = IfThenZeroElse(Lt(x, kLowerBound), x);
+
   impl::ExpImpl<T> impl;
 
   // q = static_cast<int32_t>(std::lrint(x))
-  const auto q = impl.ToNearestInt32(d, x);
+  const auto q = impl.ToNearestInt32(d, x_safe);
 
   // Reduce, approximate, and then reconstruct.
   const V y = impl.LoadExpShortRange(
-      d, Add(impl.ExpPoly(d, impl.Exp2Reduce(d, x, q)), kOne), q);
+      d, Add(impl.ExpPoly(d, impl.Exp2Reduce(d, x_safe, q)), kOne), q);
   return IfThenElseZero(Ge(x, kLowerBound), y);
 }
 
@@ -2363,6 +2370,10 @@ HWY_INLINE V Expm1(const D d, V x) {
   const V kOne = Set(d, static_cast<T>(+1.0));
   const V kOneOverLog2 = Set(d, static_cast<T>(+1.442695040888963407359924681));
 
+  // Zero lanes whose result is replaced below, to avoid FP exceptions.
+  const auto is_below = Lt(x, kLowerBound);
+  x = IfThenZeroElse(is_below, x);
+
   impl::ExpImpl<T> impl;
 
   // q = static_cast<int32>((x / log(2)) + ((x < 0) ? -0.5 : +0.5))
@@ -2376,7 +2387,7 @@ HWY_INLINE V Expm1(const D d, V x) {
   // it forms 0.5 * (+0) + (-0) = +0.
   const V z = IfThenElse(Lt(Abs(x), kLn2Over2), CopySign(y, x),
                          Sub(impl.LoadExpShortRange(d, Add(y, kOne), q), kOne));
-  return IfThenElse(Lt(x, kLowerBound), kNegOne, z);
+  return IfThenElse(is_below, kNegOne, z);
 }
 
 template <class D, class V>
