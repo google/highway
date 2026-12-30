@@ -2116,58 +2116,89 @@ HWY_INLINE V Cbrt(const D d, V x) {
     impl::CbrtDivMod3Scalar(di, exp_shifted, exp_shifted_div_3, exp_mod_3);
   }
 
-  // Undo constant shift to ensure non negative
-  const VI neg_exp_div_3 =
-      Sub(Set(di, kIsF32 ? static_cast<TI>(128) : static_cast<TI>(512)),
-          exp_shifted_div_3);
-  // Combine exp mod 3 index with the top mantissa bits
-  const VI top_mant =
-      And(ShiftRight<kIsF32 ? 22 : 50>(x_int),
-          Set(di, kIsF32 ? static_cast<TI>(1) : static_cast<TI>(3)));
-  const VI idx = Add(ShiftLeft<kIsF32 ? 1 : 2>(exp_mod_3), top_mant);
+  const V kOneThird = Set(d, static_cast<T>(1.0 / 3.0));
+  const V kFourThirds = Set(d, static_cast<T>(4.0 / 3.0));
 
-  V r;
   if constexpr (kIsF32) {
+    // Undo constant shift to ensure non negative
+    const VI neg_exp_div_3 = Sub(Set(di, static_cast<TI>(128)), exp_shifted_div_3);
+    const VI top_mant = And(ShiftRight<22>(x_int), Set(di, static_cast<TI>(1)));
+    const VI idx = Add(ShiftLeft<1>(exp_mod_3), top_mant);
+
     // (1/cbrt(lo) + 1/cbrt(hi))/2 over 6 bins of [1,8)
     HWY_ALIGN static constexpr float initial_guess[8] = {
         0.92807984f, 0.81504166f, 0.73603648f, 0.65004617f,
         0.58375800f, 0.51406258f, 0.0f,        0.0f};
+    V r;
     if constexpr ((HWY_MAX_LANES_D(D) >= 4 && !HWY_HAVE_SCALABLE) ||
                   (HWY_HAVE_SCALABLE && sizeof(T) == 4 && detail::IsFull(d))) {
       r = Lookup8(d, initial_guess, idx);
     } else {
       r = GatherIndex(d, initial_guess, idx);
     }
+
+    r = MulByPow2(r, neg_exp_div_3);
+
+    const V x_div_3 = Mul(kOneThird, x);
+    for (size_t i = 0; i < 2; ++i) {
+      const V r2 = Mul(r, r);
+      const V x_div_3_r = Mul(x_div_3, r);
+      r = Mul(r, NegMulAdd(x_div_3_r, r2, kFourThirds));
+    }
+
+    const V kFiveThirds = Set(d, static_cast<T>(5.0 / 3.0));
+    const V kTwoThirds = Set(d, static_cast<T>(2.0 / 3.0));
+    const V y0 = Mul(Mul(r, r), x);
+    const V h = Mul(y0, r);
+    y = Mul(y0, NegMulAdd(kTwoThirds, h, kFiveThirds));
   } else {
-    // (1/cbrt(lo) + 1/cbrt(hi))/2 over 12 bins of [1,8)
-    HWY_ALIGN static constexpr double initial_guess[12] = {
-        9.6415888336127797e-01, 9.0094911572942737e-01, 8.5170349905127118e-01,
-        8.1176352967517162e-01, 7.6525341285608861e-01, 7.1508378703935604e-01,
-        6.7599751517949214e-01, 6.4429714047789299e-01, 6.0738203629500487e-01,
-        5.6756237789583885e-01, 5.3653958336190732e-01, 5.1137897928735510e-01};
-    r = GatherIndex(d, initial_guess, idx);
+    // Gather-free FP64 path: reduce to m_oct = m * 2^(exp mod 3) in [1, 8),
+    // approximate m^(-1/3) on [1, 2) with a degree-2 minimax polynomial,
+    // scale by 2^(-(exp mod 3)/3), and refine with 2 Newton iterations.
+    const VI mant =
+        And(x_int, Set(di, static_cast<TI>(0x000FFFFFFFFFFFFFLL)));
+    const V m = BitCast(
+        d, Or(mant, Set(di, static_cast<TI>(0x3FF0000000000000LL))));
+    const V m_oct = BitCast(
+        d, Or(mant, ShiftLeft<52>(
+                        Add(exp_mod_3, Set(di, static_cast<TI>(1023))))));
+
+    V p = MulAdd(Set(d, static_cast<T>(0.0897049266)), m,
+                 Set(d, static_cast<T>(-0.4748681492)));
+    p = MulAdd(p, m, Set(d, static_cast<T>(1.3836108587)));
+
+    const auto is_r1 = RebindMask(d, Eq(exp_mod_3, Set(di, static_cast<TI>(1))));
+    const auto is_r2 = RebindMask(d, Eq(exp_mod_3, Set(di, static_cast<TI>(2))));
+    V sc = IfThenElse(is_r1, Set(d, static_cast<T>(0.79370052598409973738)),
+                      Set(d, static_cast<T>(1.0)));
+    sc = IfThenElse(is_r2, Set(d, static_cast<T>(0.62996052494743658238)), sc);
+
+    V r = Mul(p, sc);
+
+    const V m_oct_div_3 = Mul(kOneThird, m_oct);
+    for (size_t i = 0; i < 2; ++i) {
+      const V r2 = Mul(r, r);
+      const V x_div_3_r = Mul(m_oct_div_3, r);
+      r = Mul(r, NegMulAdd(x_div_3_r, r2, kFourThirds));
+    }
+
+    const V y0 = Mul(Mul(r, r), m_oct);
+    if constexpr (HWY_NATIVE_FMA) {
+      // Exact TwoProd residual on m_oct in [1, 8) (overflow-free, <= 1 ULP).
+      const V y0_sq = Mul(y0, y0);
+      const V y0_sq_lo = MulSub(y0, y0, y0_sq);
+      const V res = NegMulAdd(y0_sq_lo, y0, NegMulAdd(y0_sq, y0, m_oct));
+      y = MulAdd(res, Mul(Mul(r, r), kOneThird), y0);
+    } else {
+      const V kFiveThirds = Set(d, static_cast<T>(5.0 / 3.0));
+      const V kTwoThirds = Set(d, static_cast<T>(2.0 / 3.0));
+      const V h = Mul(y0, r);
+      y = Mul(y0, NegMulAdd(kTwoThirds, h, kFiveThirds));
+    }
+
+    const VI exp_div_3 = Sub(exp_shifted_div_3, Set(di, static_cast<TI>(512)));
+    y = MulByPow2(y, exp_div_3);
   }
-
-  // Apply 2^(-exp/3) to scale lookup result to 1/cbrt(x).
-  r = MulByPow2(r, neg_exp_div_3);
-
-  const V kOneThird = Set(d, static_cast<T>(1.0 / 3.0));
-  const V kFourThirds = Set(d, static_cast<T>(4.0 / 3.0));
-  const V x_div_3 = Mul(kOneThird, x);
-  constexpr size_t kIters = kIsF32 ? 2 : 3;
-  // Newton iteration for 1/cbrt(x): r = r * (4/3 - (x/3) * r^3).
-  for (size_t i = 0; i < kIters; ++i) {
-    const V r2 = Mul(r, r);
-    const V x_div_3_r = Mul(x_div_3, r);
-    r = Mul(r, NegMulAdd(x_div_3_r, r2, kFourThirds));
-  }
-
-  // Fused finalizer: y = r*r*x * (5/3 - (2/3) * r*r*r*x).
-  const V kFiveThirds = Set(d, static_cast<T>(5.0 / 3.0));
-  const V kTwoThirds = Set(d, static_cast<T>(2.0 / 3.0));
-  const V y0 = Mul(Mul(r, r), x);
-  const V h = Mul(y0, r);
-  y = Mul(y0, NegMulAdd(kTwoThirds, h, kFiveThirds));
 
   if constexpr (kHandleSubnormals) {
     // 1 / cbrt(kScale), 1 / 2^8 or 1 / 2^18
