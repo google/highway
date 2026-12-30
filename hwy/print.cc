@@ -89,8 +89,11 @@ HWY_DLLEXPORT void ToString(const TypeInfo& info, const void* ptr,
       double value;
       CopyBytes<8>(ptr, &value);
       // NOLINTNEXTLINE
-      snprintf(string100, 100, hwy::ScalarAbs(value) < 1E-9 ? "%.18E" : "%.18f",
-               value);
+      const int len = snprintf(string100, 100,
+                               hwy::ScalarAbs(value) < 1E-9 ? "%.18E" : "%.18f",
+                               value);
+      // Too long for `string100`; truncating would print a different value.
+      if (len >= 100) snprintf(string100, 100, "%.18E", value);  // NOLINT
     } else {
       const uint8_t* ptr8 = reinterpret_cast<const uint8_t*>(ptr);
       uint32_t lo, hi;
