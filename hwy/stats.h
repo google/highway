@@ -234,7 +234,7 @@ class Stats {
   // A fixed threshold on m2_ depends on units. Constant samples can have a
   // small positive m2_ after Assimilate rounds the mean. Preserve NaNs.
   bool HasZeroSpread() const {
-    return m2_ <= 0.0 || (min_ == max_ && std::isfinite(m2_));
+    return m2_ <= 0.0 || (min_ == max_ && ScalarIsFinite(m2_));
   }
 
   int64_t n_;  // signed for faster conversion + safe subtraction
