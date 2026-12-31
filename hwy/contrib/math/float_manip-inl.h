@@ -16,11 +16,10 @@
 
 // Floating-point decomposition / manipulation, i.e. the <cmath> functions that
 // take a float apart or rebuild it from its exponent and significand rather
-// than compute a transcendental: ilogb, logb, modf, nextafter. These are exact
-// (0 ULP) and operate on the IEEE-754 representation, so they need no
-// polynomial and are defined for float32 and float64. Part of the
-// "fmod, ilogb, logb, modf, nextafter, scalbn" op_wishlist item (scalbn is
-// MulByPow2; fmod is left for a follow-up).
+// than compute a transcendental: ilogb, logb, modf, nextafter, fmod. These are
+// exact (0 ULP) and operate on the IEEE-754 representation, so they need no
+// polynomial and are defined for float32 and float64. For scalbn, use
+// MulByPow2.
 
 // Include guard (still compiled once per target)
 #if defined(HIGHWAY_HWY_CONTRIB_MATH_FLOAT_MANIP_INL_H_) == \
@@ -42,10 +41,12 @@ namespace HWY_NAMESPACE {
 
 namespace detail {
 
-// floor(log2(|x|)) as a signed-integer lane, valid for any non-zero finite x
-// including subnormals. Undefined (caller must mask) for x in {0, inf, NaN}.
+// Splits |x| into the returned m in [1, 2) and e, such that |x| = m * 2^e.
+// Valid for any non-zero finite x including subnormals. For x in {0, inf, NaN},
+// e is unspecified (caller must mask) but m is still in [1, 2).
 template <class D, HWY_IF_FLOAT3264_D(D)>
-HWY_INLINE VFromD<RebindToSigned<D>> RawExponent(D d, VFromD<D> x) {
+HWY_INLINE VFromD<D> SplitExponent(D d, VFromD<D> x,
+                                   VFromD<RebindToSigned<D>>& e) {
   using T = TFromD<D>;
   const RebindToUnsigned<D> du;
   const RebindToSigned<D> di;
@@ -64,9 +65,19 @@ HWY_INLINE VFromD<RebindToSigned<D>> RawExponent(D d, VFromD<D> x) {
   const VFromD<decltype(di)> biased = BitCast(di, GetBiasedExponent(scaled));
   const VFromD<decltype(di)> kBias =
       Set(di, static_cast<TFromD<decltype(di)>>(MaxExponentField<T>() >> 1));
-  VFromD<decltype(di)> e = Sub(biased, kBias);
+  e = Sub(biased, kBias);
   e = IfThenElse(RebindMask(di, is_sub),
                  Sub(e, Set(di, TFromD<decltype(di)>{kMantBits})), e);
+  return BitCast(d, OrAnd(BitCast(du, Set(d, T{1})), BitCast(du, scaled),
+                          Set(du, MantissaMask<T>())));
+}
+
+// floor(log2(|x|)) as a signed-integer lane, valid for any non-zero finite x
+// including subnormals. Undefined (caller must mask) for x in {0, inf, NaN}.
+template <class D, HWY_IF_FLOAT3264_D(D)>
+HWY_INLINE VFromD<RebindToSigned<D>> RawExponent(D d, VFromD<D> x) {
+  VFromD<RebindToSigned<D>> e;
+  (void)SplitExponent(d, x, e);
   return e;
 }
 
@@ -159,6 +170,146 @@ HWY_INLINE VFromD<D> NextAfter(D d, VFromD<D> from, VFromD<D> to) {
   result = IfThenElse(Eq(from, to), to, result);
   result = IfThenElse(IsEitherNaN(from, to), NaN(d), result);
   return result;
+}
+
+// ------------------------------ Fmod
+
+namespace detail {
+
+// Without FMA, products are only exact if the mantissas are split in half. This
+// also tolerates the approximate Div on Armv7.
+HWY_INLINE_VAR constexpr bool kFmodSplit = !HWY_NATIVE_FMA || HWY_ARCH_ARM_V7;
+
+template <typename T>
+constexpr int FmodLoBits() {
+  return (MantissaBits<T>() + 2) / 2;
+}
+
+// Clears the lower half of the mantissa, rounding toward zero.
+template <class D, HWY_IF_FLOAT3264_D(D)>
+HWY_INLINE VFromD<D> UpperHalfOfMantissa(D d, VFromD<D> v) {
+  using TU = MakeUnsigned<TFromD<D>>;
+  const RebindToUnsigned<D> du;
+  constexpr int kLoBits = FmodLoBits<TFromD<D>>();
+  return BitCast(d, AndNot(Set(du, (TU{1} << kLoBits) - 1), BitCast(du, v)));
+}
+
+// Returns r - q * y without rounding error, for integer q close to r / y. If
+// kFmodSplit, q is first truncated to the upper half of its mantissa.
+template <class D, HWY_IF_FLOAT3264_D(D)>
+HWY_INLINE VFromD<D> FmodReduce(D d, VFromD<D> r, VFromD<D> q, VFromD<D> y) {
+  if constexpr (kFmodSplit) {
+    const VFromD<D> q_hi = UpperHalfOfMantissa(d, q);
+    const VFromD<D> y_hi = UpperHalfOfMantissa(d, y);
+    return NegMulAdd(q_hi, Sub(y, y_hi), NegMulAdd(q_hi, y_hi, r));
+  } else {
+    (void)d;
+    return NegMulAdd(q, y, r);
+  }
+}
+
+// Returns r minus a multiple of y. This is in (-y, y) if |r / y| is less than
+// 2^MantissaBits (2^11 or 2^25 if kFmodSplit), otherwise it may be larger, but
+// much less than |r|. Not finite if r / y is not. Exact because the remainder
+// of a correctly rounded, then possibly truncated quotient is representable.
+template <class D, HWY_IF_FLOAT3264_D(D)>
+HWY_INLINE VFromD<D> FmodStep(D d, VFromD<D> r, VFromD<D> y) {
+  // Qualified because RVV has an unrelated detail::Trunc.
+  return FmodReduce(d, r, hwy::HWY_NAMESPACE::Trunc(Div(r, y)), y);
+}
+
+// Returns fmod(x, y) for x and y that are non-negative or NaN.
+//
+// Long division: each iteration appends up to `kShift` bits of the exponent
+// difference to the remainder, then reduces it. The worst case is 14 iterations
+// for float32 and 43 for float64 (26 and 84 if kFmodSplit).
+template <class D, HWY_IF_FLOAT3264_D(D)>
+HWY_INLINE VFromD<D> FmodLongDivision(D d, VFromD<D> x, VFromD<D> y) {
+  using T = TFromD<D>;
+  const RebindToSigned<D> di;
+  using TI = TFromD<decltype(di)>;
+  using VI = VFromD<decltype(di)>;
+  constexpr int kMantBits = MantissaBits<T>();
+
+  // Both are false if either argument is NaN.
+  const MFromD<D> is_valid = MaskedGt(Lt(x, Inf(d)), y, Zero(d));
+  const MFromD<D> is_less = Lt(x, y);
+
+  VI exp_x, exp_y;
+  VFromD<D> r = SplitExponent(d, x, exp_x);
+  const VFromD<D> mant_y = SplitExponent(d, y, exp_y);
+  const VFromD<D> inv = Div(Set(d, T{1}), mant_y);
+  // Zero in lanes whose result does not depend on `r`, so that they do not
+  // cause extra iterations.
+  VI shift = MaskedSub(RebindMask(di, AndNot(is_less, is_valid)), exp_x, exp_y);
+
+  // `r` and `mant_y` are integer multiples of 2^-kMantBits. Initially
+  // r < 2 * mant_y, hence |r * 2^kShift / mant_y| < 2^(kMantBits - 2) and the
+  // error of `q` is at most 0.5 from Round plus 0.25 from the inexact factor.
+  // The new |r| is thus at most 0.75 * mant_y, and also such a multiple, hence
+  // representable.
+  constexpr int kShift = kMantBits - (kFmodSplit ? FmodLoBits<T>() : 3);
+  const VI max_shift = Set(di, TI{kShift});
+  const VI one_bits = BitCast(di, Set(d, T{1}));
+
+  do {
+    const VI k = Min(shift, max_shift);
+    shift = Sub(shift, k);
+    const VFromD<D> pow2_k = BitCast(d, Add(one_bits, ShiftLeft<kMantBits>(k)));
+    // `inv * pow2_k` does not depend on `r`, which shortens the dependency
+    // chain between iterations.
+    const VFromD<D> q = Round(Mul(r, Mul(inv, pow2_k)));
+    r = FmodReduce(d, Mul(r, pow2_k), q, mant_y);
+  } while (!AllTrue(di, Eq(shift, Zero(di))));
+
+  // Before MulByPow2 because Armv7 would flush a small negative `r` to zero.
+  r = MaskedAddOr(r, Lt(r, Zero(d)), r, mant_y);
+  r = IfThenElse(is_less, x, MulByPow2(r, exp_y));
+  return IfThenElse(is_valid, r, NaN(d));
+}
+
+// As above, but takes `r` from the first FmodStep and the result may be too
+// small by y. Not inlined because it is large and rarely called.
+template <class D, class V = VFromD<D>, HWY_IF_FLOAT3264_D(D)>
+HWY_NOINLINE V FmodSlow(D d, VecArg<V> r, VecArg<V> x, VecArg<V> y) {
+  // More steps are cheaper than long division unless there are many.
+  V remainder = r;
+  if (AllTrue(d, IsFinite(remainder))) {
+    for (int i = 0; i < 2; ++i) {
+      remainder = FmodStep(d, remainder, y);
+      if (AllTrue(d, Lt(Abs(remainder), y))) return remainder;
+    }
+  }
+  return FmodLongDivision(d, x, y);
+}
+
+}  // namespace detail
+
+// std::fmod(x, y): the exact remainder x - n * y, where n is x / y truncated
+// toward zero. The result has the sign of x, including for +/-0. NaN if x is
+// +/-inf, y is +/-0, or either is NaN. fmod(x, +/-inf) == x for finite x.
+//
+// The cost is that of a Div plus a few other ops if, in all lanes, x is finite,
+// y is neither zero nor infinite, and |x / y| < 2^MantissaBits (without FMA,
+// 2^11 for float32 and 2^25 for float64). Otherwise, and always on Armv7, it
+// increases with the logarithm of the largest |x / y|.
+template <class D, HWY_IF_FLOAT3264_D(D)>
+HWY_INLINE VFromD<D> Fmod(D d, VFromD<D> x, VFromD<D> y) {
+  const VFromD<D> ax = Abs(x);
+  const VFromD<D> ay = Abs(y);
+  if constexpr (HWY_ARCH_ARM_V7) {
+    // FmodStep requires a correctly rounded Div.
+    return CopySignToAbs(detail::FmodLongDivision(d, ax, ay), x);
+  } else {
+    VFromD<D> r = detail::FmodStep(d, ax, ay);
+    // Lt is also false for NaN, which arises from special cases and overflow.
+    if (HWY_UNLIKELY(!AllTrue(d, Lt(Abs(r), ay)))) {
+      r = detail::FmodSlow(d, r, ax, ay);
+    }
+    // The quotient may have been rounded up to the next integer.
+    r = MaskedAddOr(r, Lt(r, Zero(d)), r, ay);
+    return CopySignToAbs(r, x);
+  }
 }
 
 // NOLINTNEXTLINE(google-readability-namespace-comments)
