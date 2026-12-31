@@ -178,7 +178,7 @@ namespace detail {
 
 // Without FMA, products are only exact if the mantissas are split in half. This
 // also tolerates the approximate Div on Armv7.
-constexpr bool kFmodSplit = !HWY_NATIVE_FMA || HWY_ARCH_ARM_V7;
+HWY_INLINE_VAR constexpr bool kFmodSplit = !HWY_NATIVE_FMA || HWY_ARCH_ARM_V7;
 
 template <typename T>
 constexpr int FmodLoBits() {
@@ -232,22 +232,22 @@ HWY_INLINE VFromD<D> FmodLongDivision(D d, VFromD<D> x, VFromD<D> y) {
   constexpr int kMantBits = MantissaBits<T>();
 
   // Both are false if either argument is NaN.
-  const MFromD<D> is_valid = And(Lt(x, Inf(d)), Gt(y, Zero(d)));
+  const MFromD<D> is_valid = MaskedGt(Lt(x, Inf(d)), y, Zero(d));
   const MFromD<D> is_less = Lt(x, y);
 
-  VI ex, ey;
-  VFromD<D> r = SplitExponent(d, x, ex);
-  const VFromD<D> my = SplitExponent(d, y, ey);
-  const VFromD<D> inv = Div(Set(d, T{1}), my);
+  VI exp_x, exp_y;
+  VFromD<D> r = SplitExponent(d, x, exp_x);
+  const VFromD<D> mant_y = SplitExponent(d, y, exp_y);
+  const VFromD<D> inv = Div(Set(d, T{1}), mant_y);
   // Zero in lanes whose result does not depend on `r`, so that they do not
   // cause extra iterations.
-  VI shift =
-      IfThenElseZero(RebindMask(di, AndNot(is_less, is_valid)), Sub(ex, ey));
+  VI shift = MaskedSub(RebindMask(di, AndNot(is_less, is_valid)), exp_x, exp_y);
 
-  // `r` and `my` are integer multiples of 2^-kMantBits. Initially r < 2 * my,
-  // hence |r * 2^kShift / my| < 2^(kMantBits - 2) and the error of `q` is at
-  // most 0.5 from Round plus 0.25 from the inexact factor. The new |r| is thus
-  // at most 0.75 * my, and also such a multiple, hence representable.
+  // `r` and `mant_y` are integer multiples of 2^-kMantBits. Initially
+  // r < 2 * mant_y, hence |r * 2^kShift / mant_y| < 2^(kMantBits - 2) and the
+  // error of `q` is at most 0.5 from Round plus 0.25 from the inexact factor.
+  // The new |r| is thus at most 0.75 * mant_y, and also such a multiple, hence
+  // representable.
   constexpr int kShift = kMantBits - (kFmodSplit ? FmodLoBits<T>() : 3);
   const VI max_shift = Set(di, TI{kShift});
   const VI one_bits = BitCast(di, Set(d, T{1}));
@@ -256,13 +256,15 @@ HWY_INLINE VFromD<D> FmodLongDivision(D d, VFromD<D> x, VFromD<D> y) {
     const VI k = Min(shift, max_shift);
     shift = Sub(shift, k);
     const VFromD<D> pow2_k = BitCast(d, Add(one_bits, ShiftLeft<kMantBits>(k)));
+    // `inv * pow2_k` does not depend on `r`, which shortens the dependency
+    // chain between iterations.
     const VFromD<D> q = Round(Mul(r, Mul(inv, pow2_k)));
-    r = FmodReduce(d, Mul(r, pow2_k), q, my);
+    r = FmodReduce(d, Mul(r, pow2_k), q, mant_y);
   } while (!AllTrue(di, Eq(shift, Zero(di))));
 
   // Before MulByPow2 because Armv7 would flush a small negative `r` to zero.
-  r = MaskedAddOr(r, Lt(r, Zero(d)), r, my);
-  r = IfThenElse(is_less, x, MulByPow2(r, ey));
+  r = MaskedAddOr(r, Lt(r, Zero(d)), r, mant_y);
+  r = IfThenElse(is_less, x, MulByPow2(r, exp_y));
   return IfThenElse(is_valid, r, NaN(d));
 }
 
@@ -295,19 +297,19 @@ template <class D, HWY_IF_FLOAT3264_D(D)>
 HWY_INLINE VFromD<D> Fmod(D d, VFromD<D> x, VFromD<D> y) {
   const VFromD<D> ax = Abs(x);
   const VFromD<D> ay = Abs(y);
-#if HWY_ARCH_ARM_V7
-  // FmodStep requires a correctly rounded Div.
-  return CopySign(detail::FmodLongDivision(d, ax, ay), x);
-#else
-  VFromD<D> r = detail::FmodStep(d, ax, ay);
-  // Lt is also false for NaN, which arises from special cases and overflow.
-  if (HWY_UNLIKELY(!AllTrue(d, Lt(Abs(r), ay)))) {
-    r = detail::FmodSlow(d, r, ax, ay);
+  if constexpr (HWY_ARCH_ARM_V7) {
+    // FmodStep requires a correctly rounded Div.
+    return CopySignToAbs(detail::FmodLongDivision(d, ax, ay), x);
+  } else {
+    VFromD<D> r = detail::FmodStep(d, ax, ay);
+    // Lt is also false for NaN, which arises from special cases and overflow.
+    if (HWY_UNLIKELY(!AllTrue(d, Lt(Abs(r), ay)))) {
+      r = detail::FmodSlow(d, r, ax, ay);
+    }
+    // The quotient may have been rounded up to the next integer.
+    r = MaskedAddOr(r, Lt(r, Zero(d)), r, ay);
+    return CopySignToAbs(r, x);
   }
-  // The quotient may have been rounded up to the next integer.
-  r = MaskedAddOr(r, Lt(r, Zero(d)), r, ay);
-  return CopySign(r, x);
-#endif
 }
 
 // NOLINTNEXTLINE(google-readability-namespace-comments)
