@@ -175,7 +175,7 @@ class Stats {
   // Near zero for normal distributions; if positive on a unimodal distribution,
   // the right tail is fatter. Assumes n_ is large.
   double SampleSkewness() const {
-    if (ScalarAbs(m2_) < 1E-7) return 0.0;
+    if (HasZeroSpread()) return 0.0;
     return m3_ * std::sqrt(static_cast<double>(n_)) / std::pow(m2_, 1.5);
   }
   // Corrected for bias (same as Wikipedia and Minitab but not Excel).
@@ -188,7 +188,7 @@ class Stats {
   // Near zero for normal distributions; smaller values indicate fewer/smaller
   // outliers and larger indicates more/larger outliers. Assumes n_ is large.
   double SampleKurtosis() const {
-    if (ScalarAbs(m2_) < 1E-7) return 0.0;
+    if (HasZeroSpread()) return 0.0;
     return m4_ * static_cast<double>(n_) / (m2_ * m2_);
   }
   // Corrected for bias (same as Wikipedia and Minitab but not Excel).
@@ -231,6 +231,12 @@ class Stats {
   }
 
  private:
+  // A fixed threshold on m2_ depends on units. Constant samples can have a
+  // small positive m2_ after Assimilate rounds the mean. Preserve NaNs.
+  bool HasZeroSpread() const {
+    return m2_ <= 0.0 || (min_ == max_ && ScalarIsFinite(m2_));
+  }
+
   int64_t n_;  // signed for faster conversion + safe subtraction
 
   float min_;
