@@ -139,21 +139,24 @@ class CuckooConfigT {
     bucket_bits_ = hwy::CeilLog2(num_buckets_);
   }
 
-  HWY_INLINE uint32_t BucketFromHash(uint32_t hash) const {
+  HWY_INLINE uint32_t BucketFromHash(KeyT hash) const {
     if constexpr (Traits::kPow2) {
-      return hash & bucket_mask_;
+      return static_cast<uint32_t>(hash & bucket_mask_);
+    } else if constexpr (sizeof(KeyT) == 4) {
+      return MulHigh32(hash, static_cast<uint32_t>(num_buckets_));
     } else {
-      return static_cast<uint32_t>(
-          (static_cast<uint64_t>(hash) * num_buckets_) >> 32);
+      uint64_t hi;
+      Mul128(hash, static_cast<uint64_t>(num_buckets_), &hi);
+      return static_cast<uint32_t>(hi);
     }
   }
 
-  template <class DU32, class VU32 = Vec<DU32>>
-  HWY_INLINE VU32 BucketFromHash(DU32 du32, VU32 hash) const {
+  template <class D, class V = Vec<D>>
+  HWY_INLINE V BucketFromHash(D d, V hash) const {
     if constexpr (Traits::kPow2) {
-      return And(hash, Set(du32, bucket_mask_));
+      return And(hash, Set(d, static_cast<TFromD<D>>(bucket_mask_)));
     } else {
-      return MulHigh(hash, Set(du32, static_cast<uint32_t>(NumBuckets())));
+      return MulHigh(hash, Set(d, static_cast<TFromD<D>>(NumBuckets())));
     }
   }
 
@@ -278,8 +281,8 @@ class CuckooTableT {
                                 size_t& s_pri, size_t& s_sec) const {
     h_pri = hash_primary_(key);
     h_sec = hash_secondary_(key);
-    s_pri = static_cast<size_t>(config_.BucketFromHash(h_pri) * kBucketSize);
-    s_sec = static_cast<size_t>(config_.BucketFromHash(h_sec) * kBucketSize);
+    s_pri = static_cast<size_t>(config_.BucketFromHash(h_pri)) * kBucketSize;
+    s_sec = static_cast<size_t>(config_.BucketFromHash(h_sec)) * kBucketSize;
   }
 
   template <class D, class V = Vec<D>>
@@ -316,16 +319,7 @@ class CuckooTableT {
 
   // Returns the bucket index alone (unlike BucketFromHash).
   HWY_INLINE size_t BucketIdxFromHash1(KeyT hash) const {
-    if constexpr (kPow2) {
-      return hash & config_.BucketMask();
-    } else {
-      if constexpr (sizeof(KeyT) == 4) {
-        return MulHigh32(hash, config_.NumBuckets());
-      } else {
-        static_assert(HWY_HAVE_MULHIGH64);
-        return MulHigh64(hash, config_.NumBuckets());
-      }
-    }
+    return config_.BucketFromHash(hash);
   }
 
   // Computes the primary and secondary slot indices for a vector of keys.
