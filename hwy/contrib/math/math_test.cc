@@ -212,6 +212,50 @@ HWY_NOINLINE void TestAllPow() {
   ForFloat3264Types(ForPartialVectors<TestPow>());
 }
 
+// Large exponents amplify any error in the extended-precision log2(a), which is
+// largest if the mantissa of `a` is near sqrt(2). `TestPow` only covers
+// exponents up to 32, which are too small to detect this.
+struct TestPowLargeExponent {
+  template <class T, class D>
+  HWY_NOINLINE void operator()(T /*unused*/, D d) {
+    if (HWY_MATH_TEST_EXCESS_PRECISION) {
+      return;
+    }
+
+    constexpr uint64_t kMaxErrorUlp = 5;  // as documented for `Pow`
+    // Stay within the range of normal numbers.
+    constexpr double kMaxLog2 =
+        static_cast<double>(MaxExponentField<T>() >> 1) - 2.0;
+    const size_t num_bases = AdjustedReps(400);
+
+    uint64_t max_ulp = 0;
+    for (size_t i = 0; i < num_bases; ++i) {
+      const double base_f64 =
+          0.68 + 0.8 * static_cast<double>(i) / static_cast<double>(num_bases);
+      const T base = static_cast<T>(base_f64);
+      // Exponent would be very large, or infinite if base == 1.
+      if (std::abs(base_f64 - 1.0) < 1E-3) continue;
+
+      for (int j = -16; j <= 16; ++j) {
+        const double log2_result = kMaxLog2 * static_cast<double>(j) / 16.0;
+        const T pow_exp = static_cast<T>(log2_result / std::log2(base_f64));
+        const T expected = std::pow(base, pow_exp);
+        const T actual = GetLane(CallPow(d, Set(d, base), Set(d, pow_exp)));
+        TestPow::CheckPowResult(d, expected, actual, base, pow_exp, max_ulp,
+                                kMaxErrorUlp);
+      }
+    }
+
+    fprintf(stderr, "%s: Pow large exponent max_ulp %g\n",
+            hwy::TypeName(T(), Lanes(d)).c_str(), static_cast<double>(max_ulp));
+    HWY_ASSERT(max_ulp <= kMaxErrorUlp);
+  }
+};
+
+HWY_NOINLINE void TestAllPowLargeExponent() {
+  ForFloat3264Types(ForPartialVectors<TestPowLargeExponent>());
+}
+
 // expm1(+/-0) must preserve the sign of zero (C11 F.10.3.3). The ULP comparator
 // used by the other math tests treats +0 == -0, so check the bit pattern.
 struct TestExpm1SignedZero {
@@ -287,6 +331,7 @@ HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllTgamma);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllLogGamma);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllLogGammaOverflow);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllPow);
+HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllPowLargeExponent);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllExpm1SignedZero);
 HWY_EXPORT_AND_TEST_P(HwyMathTest, TestAllSignedZero);
 HWY_AFTER_TEST();
