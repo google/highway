@@ -1353,7 +1353,10 @@ HWY_INLINE V ExtPrecLog2OfMantForPow(D d, V x, V& log2_x_lo) {
   const V z_lo = Add(Sub(z_hi0, z_hi), z_lo0);
 
   const V z_sqr_hi = Mul(z_hi, z_hi);
-  const V z_sqr_lo = InRangeLoProduct(z_hi, z_hi, z_sqr_hi);
+  // (z_hi + z_lo)^2 = z_hi^2 + 2 * z_hi * z_lo + (negligible) z_lo^2. The cross
+  // term is as large as the rounding error of z_sqr_hi, so include both.
+  const V z_sqr_lo =
+      MulAdd(Add(z_hi, z_hi), z_lo, InRangeLoProduct(z_hi, z_hi, z_sqr_hi));
 
   const V p0 = Mul(z_sqr_hi, impl.ExtPrecLog2Poly(d, z_sqr_hi));
 
