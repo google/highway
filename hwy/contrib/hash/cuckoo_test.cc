@@ -59,6 +59,7 @@ HWY_NOINLINE void TestAllEpsilonSweep() {}
 HWY_NOINLINE void TestAllOptimizedBuild() {}
 HWY_NOINLINE void TestAllBucketSizeSweep() {}
 HWY_NOINLINE void TestAllNonPow2Buckets() {}
+HWY_NOINLINE void TestAllNonPow2Buckets64() {}
 #if HWY_HAVE_ORTOOLS
 HWY_NOINLINE void TestAllMinCostFlowComparison() {}
 #endif  // HWY_HAVE_ORTOOLS
@@ -442,6 +443,72 @@ HWY_NOINLINE void TestAllNonPow2Buckets() {
   }
 }
 
+HWY_NOINLINE void TestAllNonPow2Buckets64() {
+  fprintf(stderr, "=== TestNonPow2Buckets64 ===\n");
+  const size_t num_keys = 1000;
+  AlignedVector<uint64_t> keys(num_keys);
+  AesCtrEngine engine(/*deterministic=*/true);
+  Moremur perm(RngStream(engine, 42)());
+  for (size_t i = 0; i < num_keys; ++i) {
+    keys[i] = perm(static_cast<uint64_t>(i));
+    if (keys[i] == CuckooTableT<CuckooTraits<Moremur>>::kEmpty) keys[i] = 0;
+  }
+
+  using Traits = CuckooTraits<Moremur, /*kBucketSize=*/8, /*kMinBuckets=*/1,
+                              /*kPow2=*/false>;
+  CuckooBuildStats stats;
+  CuckooBuildArgs args;
+  args.max_attempts = 200;
+  args.algo = CuckooBuildAlgo::kHopcroftKarp;
+  auto table = CuckooBuild(
+      Traits(), Span<const uint64_t>(keys.data(), keys.size()), args, &stats);
+  HWY_ASSERT(stats.success);
+  // With num_keys=1000, eps=0.25, kBucketSize=8: raw_slots=1251,
+  // min_buckets=157 (odd, non-power-of-2).
+  HWY_ASSERT_M(table.GetConfig().NumBuckets() == 157,
+               "Expected non-pow2 bucket count 157");
+
+  const ScalableTag<uint64_t> d;
+  HWY_LANES_CONSTEXPR size_t N = Lanes(d);
+  HWY_ALIGN uint64_t pri_slots[MaxLanes(d)];
+  HWY_ALIGN uint64_t sec_slots[MaxLanes(d)];
+  HWY_ALIGN uint64_t pri_hashes[MaxLanes(d)];
+  HWY_ALIGN uint64_t cfg_bkts[MaxLanes(d)];
+
+  for (size_t i = 0; i + N <= num_keys; i += N) {
+    const auto vkeys = LoadU(d, keys.data() + i);
+    Vec<decltype(d)> b_pri, b_sec, h_pri;
+    table.LookupSlotsAndHash(d, vkeys, b_pri, b_sec, h_pri);
+    Store(b_pri, d, pri_slots);
+    Store(b_sec, d, sec_slots);
+    Store(h_pri, d, pri_hashes);
+    Store(table.GetConfig().BucketFromHash(d, h_pri), d, cfg_bkts);
+
+    for (size_t lane = 0; lane < N; ++lane) {
+      const uint64_t key = keys[i + lane];
+      HWY_ASSERT_M(table.QueryOne(key), "QueryOne failed on 64-bit non-pow2");
+
+      uint64_t s_h_pri, s_h_sec;
+      size_t s_pri, s_sec;
+      table.LookupOneSlot(key, s_h_pri, s_h_sec, s_pri, s_sec);
+      HWY_ASSERT_EQ(s_h_pri, pri_hashes[lane]);
+      HWY_ASSERT_EQ(static_cast<uint64_t>(s_pri), pri_slots[lane]);
+      HWY_ASSERT_EQ(static_cast<uint64_t>(s_sec), sec_slots[lane]);
+      HWY_ASSERT_EQ(cfg_bkts[lane] * Traits::kBucketSize, pri_slots[lane]);
+      HWY_ASSERT_EQ(static_cast<uint64_t>(table.BucketIdxFromHash1(s_h_pri) *
+                                          Traits::kBucketSize),
+                    static_cast<uint64_t>(s_pri));
+      HWY_ASSERT_EQ(static_cast<uint64_t>(table.BucketIdxFromHash1(s_h_sec) *
+                                          Traits::kBucketSize),
+                    static_cast<uint64_t>(s_sec));
+      HWY_ASSERT_M(
+          table.QueryBucket(key, static_cast<uint32_t>(pri_slots[lane])) ||
+              table.QueryBucket(key, static_cast<uint32_t>(sec_slots[lane])),
+          "LookupSlotsAndHash missed a 64-bit key on non-pow2 table");
+    }
+  }
+}
+
 // copybara:strip_begin
 #if HWY_HAVE_ORTOOLS
 // --------------------------------------------------------------------------
@@ -579,6 +646,7 @@ HWY_EXPORT_AND_TEST_BEST_P(CuckooTest, TestAllEpsilonSweep);
 HWY_EXPORT_AND_TEST_BEST_P(CuckooTest, TestAllOptimizedBuild);
 HWY_EXPORT_AND_TEST_BEST_P(CuckooTest, TestAllBucketSizeSweep);
 HWY_EXPORT_AND_TEST_BEST_P(CuckooTest, TestAllNonPow2Buckets);
+HWY_EXPORT_AND_TEST_BEST_P(CuckooTest, TestAllNonPow2Buckets64);
 #if HWY_HAVE_ORTOOLS
 HWY_EXPORT_AND_TEST_BEST_P(CuckooTest, TestAllMinCostFlowComparison);
 #endif
