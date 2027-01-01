@@ -1943,9 +1943,60 @@ HWY_API void LoadInterleaved3(D d, const TFromD<D>* HWY_RESTRICT unaligned,
 }
 
 // 16-bit lanes x8
+#if HWY_ARCH_X86 && HWY_TARGET <= HWY_SSE4
+namespace detail {
+template <int kImm>
+HWY_INLINE Vec128<uint8_t> X86BlendEpi16(Vec128<uint8_t> a, Vec128<uint8_t> b) {
+  return Vec128<uint8_t>{_mm_blend_epi16(a.raw, b.raw, kImm)};
+}
+#if HWY_TARGET <= HWY_AVX2
+template <int kImm>
+HWY_INLINE Vec256<uint8_t> X86BlendEpi16(Vec256<uint8_t> a, Vec256<uint8_t> b) {
+  return Vec256<uint8_t>{_mm256_blend_epi16(a.raw, b.raw, kImm)};
+}
+#endif
+#if HWY_TARGET <= HWY_AVX3
+// Never executed (guarded by V_SIZE <= 32); allows C++14 compilation when
+// HWY_IF_CONSTEXPR expands to plain if.
+template <int kImm>
+HWY_INLINE Vec512<uint8_t> X86BlendEpi16(Vec512<uint8_t> a, Vec512<uint8_t>) {
+  return a;
+}
+#endif
+}  // namespace detail
+#endif  // HWY_ARCH_X86 && HWY_TARGET <= HWY_SSE4
+
 template <class D, HWY_IF_LANES_PER_BLOCK_D(D, 8), HWY_IF_T_SIZE_D(D, 2)>
 HWY_API void LoadInterleaved3(D d, const TFromD<D>* HWY_RESTRICT unaligned,
                               VFromD<D>& v0, VFromD<D>& v1, VFromD<D>& v2) {
+#if HWY_ARCH_X86 && HWY_TARGET <= HWY_SSE4
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) * sizeof(TFromD<D>) <= 32) {
+    const Repartition<uint8_t, decltype(d)> du8;
+    using V = VFromD<D>;
+    using VU8 = VFromD<decltype(du8)>;
+    V A, B, C;
+    detail::LoadTransposedBlocks3(d, unaligned, A, B, C);
+    // Single shuffle mask [0,3,6, 1,4,7, 2,5] in u16 lanes:
+    //   sA = [R0..2 | G0..2 | B0..1]
+    //   sB = [B2..4 | R3..5 | G3..4]
+    //   sC = [G5..7 | B5..7 | R6..7]
+    const VU8 kShuf = Dup128VecFromValues(
+        du8, 0, 1, 6, 7, 12, 13, 2, 3, 8, 9, 14, 15, 4, 5, 10, 11);
+    const VU8 sA = TableLookupBytes(BitCast(du8, A), kShuf);
+    const VU8 sB = TableLookupBytes(BitCast(du8, B), kShuf);
+    const VU8 sC = TableLookupBytes(BitCast(du8, C), kShuf);
+    const VU8 r =
+        detail::X86BlendEpi16<0xC0>(detail::X86BlendEpi16<0x38>(sA, sB), sC);
+    const VU8 g =
+        CombineShiftRightBytes<6>(du8, sC, detail::X86BlendEpi16<0xC0>(sA, sB));
+    const VU8 b = CombineShiftRightBytes<12>(
+        du8, detail::X86BlendEpi16<0x38>(sB, sC), sA);
+    v0 = BitCast(d, r);
+    v1 = BitCast(d, g);
+    v2 = BitCast(d, b);
+    return;
+  }
+#endif
   const RebindToUnsigned<decltype(d)> du;
   const Repartition<uint8_t, decltype(du)> du8;
   using V = VFromD<D>;
@@ -2278,6 +2329,33 @@ HWY_API void StoreInterleaved3(VFromD<D> v0, VFromD<D> v1, VFromD<D> v2, D d,
 template <class D, HWY_IF_T_SIZE_D(D, 2), HWY_IF_V_SIZE_GT_D(D, 8)>
 HWY_API void StoreInterleaved3(VFromD<D> v0, VFromD<D> v1, VFromD<D> v2, D d,
                                TFromD<D>* HWY_RESTRICT unaligned) {
+#if HWY_ARCH_X86 && HWY_TARGET <= HWY_SSE4
+  HWY_IF_CONSTEXPR(HWY_MAX_LANES_D(D) * sizeof(TFromD<D>) <= 32) {
+    const Repartition<uint8_t, decltype(d)> du8;
+    using VU8 = VFromD<decltype(du8)>;
+    const VU8 r = BitCast(du8, v0);
+    const VU8 g = BitCast(du8, v1);
+    const VU8 b = BitCast(du8, v2);
+    // Rotate G by 5 u16 (10B): [G5..7 | G0..2 | G3..4]
+    // Rotate B by 2 u16 (4B):  [B2..4 | B5..7 | B0..1]
+    const VU8 g_rot = CombineShiftRightBytes<10>(du8, g, g);
+    const VU8 b_rot = CombineShiftRightBytes<4>(du8, b, b);
+    const VU8 sA = detail::X86BlendEpi16<0xC0>(
+        detail::X86BlendEpi16<0x38>(r, g_rot), b_rot);
+    const VU8 sB = detail::X86BlendEpi16<0xC0>(
+        detail::X86BlendEpi16<0x38>(b_rot, r), g_rot);
+    const VU8 sC = detail::X86BlendEpi16<0xC0>(
+        detail::X86BlendEpi16<0x38>(g_rot, b_rot), r);
+    // [0,3,6, 1,4,7, 2,5] is self-inverse!
+    const VU8 kInvShuf = Dup128VecFromValues(
+        du8, 0, 1, 6, 7, 12, 13, 2, 3, 8, 9, 14, 15, 4, 5, 10, 11);
+    const VFromD<D> A = BitCast(d, TableLookupBytes(sA, kInvShuf));
+    const VFromD<D> B = BitCast(d, TableLookupBytes(sB, kInvShuf));
+    const VFromD<D> C = BitCast(d, TableLookupBytes(sC, kInvShuf));
+    detail::StoreTransposedBlocks3(A, B, C, d, unaligned);
+    return;
+  }
+#endif
   const Repartition<uint8_t, decltype(d)> du8;
   using VU8 = VFromD<decltype(du8)>;
   const VU8 k2 = Set(du8, uint8_t{2 * sizeof(TFromD<D>)});
