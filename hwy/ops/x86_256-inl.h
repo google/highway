@@ -9715,7 +9715,33 @@ HWY_INLINE VFromD<D> NativeMaskedLoadExpandOr(
 
 #endif  // HWY_TARGET <= HWY_AVX3
 
+// Shifts the 32 bytes of `v` right by `byte_offset` in [0, 16], returning
+// bytes [byte_offset, byte_offset + 16) in a 128-bit vector without stack
+// spills or store-to-load forwarding stalls.
+template <typename T>
+HWY_INLINE Vec128<T> ShiftRightBytes256To128(Vec256<T> v, size_t byte_offset) {
+  const Half<Full256<T>> dh;
+  const Full128<uint8_t> du8;
+  alignas(16) static constexpr uint8_t kShiftBytes[48] = {
+      0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,  //
+      0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,  //
+      0,    1,    2,    3,    4,    5,    6,    7,     //
+      8,    9,    10,   11,   12,   13,   14,   15,    //
+      0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,  //
+      0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80};
+  const Vec128<uint8_t> v_lo = BitCast(du8, LowerHalf(v));
+  const Vec128<uint8_t> v_hi = BitCast(du8, UpperHalf(dh, v));
+  const Vec128<uint8_t> shuf_lo = LoadU(du8, kShiftBytes + 16 + byte_offset);
+  const Vec128<uint8_t> shuf_hi = LoadU(du8, kShiftBytes + byte_offset);
+  return BitCast(dh, Or(TableLookupBytesOr0(v_lo, shuf_lo),
+                        TableLookupBytesOr0(v_hi, shuf_hi)));
+}
+
 }  // namespace detail
+
+// If AVX3 (without VBMI2), 8-bit and 16-bit Expand are implemented in x86_512
+// using vpexpandd + TruncateTo (vpmovdb/vpmovdw).
+#if HWY_TARGET != HWY_AVX3
 
 template <typename T, HWY_IF_T_SIZE(T, 1)>
 HWY_API Vec256<T> Expand(Vec256<T> v, Mask256<T> mask) {
@@ -9726,26 +9752,17 @@ HWY_API Vec256<T> Expand(Vec256<T> v, Mask256<T> mask) {
   return BitCast(d, detail::NativeExpand(BitCast(du, v), mu));
 #else
   // LUTs are infeasible for so many mask combinations, so Combine two
-  // half-vector Expand.
+  // half-vector Expand, shifting the upper input in registers.
   const Half<decltype(d)> dh;
-  const uint64_t mask_bits = BitsFromMask(d, mask);
-  constexpr size_t N = 32 / sizeof(T);
-  const size_t countL = PopCount(mask_bits & ((1 << (N / 2)) - 1));
   const Mask128<T> maskL = MaskFromVec(LowerHalf(VecFromMask(d, mask)));
+  const size_t countL = CountTrue(dh, maskL);
   const Vec128<T> expandL = Expand(LowerHalf(v), maskL);
-  // We have to shift the input by a variable number of bytes, but there isn't
-  // a table-driven option for that until VBMI, and CPUs with that likely also
-  // have VBMI2 and thus native Expand.
-  alignas(32) T lanes[N];
-  Store(v, d, lanes);
+  const Vec128<T> vH = detail::ShiftRightBytes256To128(v, countL);
   const Mask128<T> maskH = MaskFromVec(UpperHalf(dh, VecFromMask(d, mask)));
-  const Vec128<T> expandH = Expand(LoadU(dh, lanes + countL), maskH);
+  const Vec128<T> expandH = Expand(vH, maskH);
   return Combine(d, expandH, expandL);
 #endif
 }
-
-// If AVX3, this is already implemented by x86_512.
-#if HWY_TARGET != HWY_AVX3
 
 template <typename T, HWY_IF_T_SIZE(T, 2)>
 HWY_API Vec256<T> Expand(Vec256<T> v, Mask256<T> mask) {
@@ -9755,16 +9772,12 @@ HWY_API Vec256<T> Expand(Vec256<T> v, Mask256<T> mask) {
   return BitCast(d, detail::NativeExpand(BitCast(du, v), RebindMask(du, mask)));
 #else   // AVX2
   // LUTs are infeasible for 2^16 possible masks, so splice together two
-  // half-vector Expand.
+  // half-vector Expand, shifting the upper input in registers.
   const Half<decltype(d)> dh;
   const Mask128<T> maskL = MaskFromVec(LowerHalf(VecFromMask(d, mask)));
+  const size_t countL = CountTrue(dh, maskL);
   const Vec128<T> expandL = Expand(LowerHalf(v), maskL);
-  // We have to shift the input by a variable number of u16. permutevar_epi16
-  // requires AVX3 and if we had that, we'd use native u32 Expand. The only
-  // alternative is re-loading, which incurs a store to load forwarding stall.
-  alignas(32) T lanes[32 / sizeof(T)];
-  Store(v, d, lanes);
-  const Vec128<T> vH = LoadU(dh, lanes + CountTrue(dh, maskL));
+  const Vec128<T> vH = detail::ShiftRightBytes256To128(v, countL * 2);
   const Mask128<T> maskH = MaskFromVec(UpperHalf(dh, VecFromMask(d, mask)));
   const Vec128<T> expandH = Expand(vH, maskH);
   return Combine(d, expandH, expandL);
