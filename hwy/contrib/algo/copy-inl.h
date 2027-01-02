@@ -159,23 +159,12 @@ T* CopyIf(D d, const T* HWY_RESTRICT from, size_t count, T* HWY_RESTRICT to,
   // `count` was a multiple of the vector length `N`: already done.
   if (HWY_UNLIKELY(idx == count)) return to;
 
-#if HWY_MEM_OPS_MIGHT_FAULT
   const size_t remain = count - idx;
   const Vec<D> v = LoadN(d, from + idx, remain);
   const Mask<D> m = And(func(d, v), FirstN(d, remain));
   const size_t cnt = CountTrue(d, m);
   StoreN(Compress(v, m), d, to, cnt);
   to += cnt;
-#else
-  // Start index of the last unaligned whole vector, ending at the array end.
-  const size_t last = count - N;
-  // Number of elements before `from` or already written.
-  const size_t invalid = idx - last;
-  HWY_DASSERT(0 != invalid && invalid < N);
-  const Mask<D> mask = AfterN(d, invalid);
-  const Vec<D> v = MaskedLoad(mask, d, from + last);
-  to += CompressBlendedStore(v, And(mask, func(d, v)), d, to);
-#endif
   return to;
 }
 
