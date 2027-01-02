@@ -1260,6 +1260,25 @@ struct ExtPrecLog2ForPowImpl<double> {
 
 #endif
 
+template <class D, class VI, HWY_IF_F64_D(D)>
+HWY_INLINE VFromD<D> SmallIntToFloat(D d, VI e) {
+#if HWY_TARGET > HWY_AVX3 && HWY_TARGET <= HWY_SSE2
+  // Exact for signed int64_t values in [-2^51, 2^51 - 1] (all IEEE-754 double
+  // exponents). Replaces ~6-instruction emulated i64->f64 ConvertTo with
+  // vpaddq + vsubpd.
+  const RebindToSigned<D> di;
+  const VFromD<D> kMagic = Set(d, 6755399441055744.0);  // 2^52 + 2^51
+  return Sub(BitCast(d, Add(e, BitCast(di, kMagic))), kMagic);
+#else
+  return ConvertTo(d, e);
+#endif
+}
+
+template <class D, class VI, HWY_IF_F32_D(D)>
+HWY_INLINE VFromD<D> SmallIntToFloat(D d, VI e) {
+  return ConvertTo(d, e);
+}
+
 template <class D, class V, bool kAllowSubnormals = true>
 HWY_INLINE V Log(const D d, V x) {
   // http://git.musl-libc.org/cgit/musl/tree/src/math/log.c for more info.
@@ -1307,11 +1326,11 @@ HWY_INLINE V Log(const D d, V x) {
     exp_bits = Add(BitCast(di, x), kExpMagicDiff);
     const VI exp_scale =
         BitCast(di, IfThenElseZero(is_denormal, BitCast(d, kExpScale)));
-    exp = ConvertTo(d, Add(exp_scale, impl.Log2p1NoSubnormal(d, exp_bits)));
+    exp = SmallIntToFloat(d, Add(exp_scale, impl.Log2p1NoSubnormal(d, exp_bits)));
   } else {
     // Compute the new exponent.
     exp_bits = Add(BitCast(di, x), kExpMagicDiff);
-    exp = ConvertTo(d, impl.Log2p1NoSubnormal(d, exp_bits));
+    exp = SmallIntToFloat(d, impl.Log2p1NoSubnormal(d, exp_bits));
   }
 
   // Renormalize.
@@ -1464,7 +1483,7 @@ HWY_INLINE V ExtPrecLog2ForPow(D d, V x, V& log2_x_lo) {
       Add(Add(BitCast(di, GetBiasedExponent(normalized_x)), x_denormalize_exp),
           Sub(BitCast(di, ShiftRight<kNumOfMantFracBits>(x_mant_exp_adj)),
               exp_bias));
-  const auto x_exp_as_float = ConvertTo(d, x_exp);
+  const auto x_exp_as_float = SmallIntToFloat(d, x_exp);
 
   // x_mant[i] is equal to the mantissa of x[i] in the (sqrt(2) / 2, sqrt(2))
   // range.

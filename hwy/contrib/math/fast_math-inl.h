@@ -240,7 +240,18 @@ HWY_INLINE void FastLogRangeReduction(D d, V x, V& y, V& exp) {
     const auto kBias = Set(di, kIsF32 ? 0x7F : 0x3FF);
     const auto exp_int = Sub(
         BitCast(di, ShiftRight<kMantissaShift>(BitCast(du, exp_bits))), kBias);
+#if HWY_TARGET > HWY_AVX3 && HWY_TARGET <= HWY_SSE2
+    if constexpr (!kIsF32) {
+      // Exact for int64_t exponents in [-2^51, 2^51 - 1]; avoids emulated
+      // i64->f64 ConvertTo on SSE2..AVX2.
+      const V kMagic = Set(d, static_cast<T>(6755399441055744.0));
+      exp = Sub(BitCast(d, Add(exp_int, BitCast(di, kMagic))), kMagic);
+    } else {
+      exp = ConvertTo(d, exp_int);
+    }
+#else
     exp = ConvertTo(d, exp_int);
+#endif
 
     if constexpr (kHandleSubnormals) {
       const V kExpScaleFloat =
